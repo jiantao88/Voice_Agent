@@ -1,4 +1,18 @@
 import { checkModel } from './modelDownloader.js';
+import { normalizeASRResult } from './asrTextNormalizer.js';
+
+function emitResult(instance, text, definite, isLast) {
+  if (!text) return;
+  const result = normalizeASRResult({
+    text,
+    utterances: [{ text, definite }],
+    isLast,
+  });
+  if (definite && result.text !== text) {
+    console.log(`[LocalASR] normalized: "${text}" -> "${result.text}"`);
+  }
+  instance.resultCallback?.(result);
+}
 
 export function startLocal(lang, onResult, onError) {
   const sherpaOnnx = require('sherpa-onnx-node');
@@ -65,11 +79,7 @@ export function feedAudioLocal(instance, pcmDataInt16, isLast) {
 
         const isEndpoint = recognizer.isEndpoint(stream);
 
-        instance.resultCallback?.({
-          text,
-          utterances: [{ text, definite: isEndpoint }],
-          isLast: false,
-        });
+        emitResult(instance, text, isEndpoint, false);
 
         if (isEndpoint) {
           recognizer.reset(stream);
@@ -77,24 +87,7 @@ export function feedAudioLocal(instance, pcmDataInt16, isLast) {
       }
     }
 
-    if (isLast) {
-      while (recognizer.isReady(stream)) {
-        recognizer.decode(stream);
-      }
-
-      const finalResult = recognizer.getResult(stream);
-      const finalText = finalResult.text?.trim() || '';
-
-      if (finalText) {
-        instance.resultCallback?.({
-          text: finalText,
-          utterances: [{ text: finalText, definite: true }],
-          isLast: true,
-        });
-      }
-
-      stopLocal(instance);
-    }
+    if (isLast) stopLocal(instance);
   } catch (err) {
     console.error('[LocalASR] feedAudio error:', err);
     instance.errorCallback?.(`本地识别错误: ${err.message}`);
@@ -104,6 +97,18 @@ export function feedAudioLocal(instance, pcmDataInt16, isLast) {
 export function stopLocal(instance) {
   if (!instance) return;
   if (instance.stream) {
+    try {
+      instance.stream.inputFinished?.();
+      while (instance.recognizer?.isReady(instance.stream)) {
+        instance.recognizer.decode(instance.stream);
+      }
+      const finalResult = instance.recognizer?.getResult(instance.stream);
+      const finalText = finalResult?.text?.trim() || '';
+      emitResult(instance, finalText, true, true);
+    } catch (err) {
+      console.error('[LocalASR] flush error:', err);
+      instance.errorCallback?.(`本地识别收尾错误: ${err.message}`);
+    }
     try {
       instance.stream.free?.();
     } catch (_) {}

@@ -49,8 +49,12 @@ describe('buildRAGMetricsSummaryHTML', () => {
         timings: { embedding: 1, fts: 22, vector: 74, merge: 12, total: 109 },
       },
       llmMetrics: {
-        firstToken: 620,
-        total: 1840,
+        provider: 'cursor-cloud-agent',
+        runCreate: 860,
+        streamConnect: 120,
+        modelWait: 5220,
+        firstToken: 6200,
+        total: 14840,
       },
     });
 
@@ -61,7 +65,34 @@ describe('buildRAGMetricsSummaryHTML', () => {
     expect(html).toContain('Web 搜索');
     expect(html).toContain('已跳过');
     expect(html).toContain('LLM 首 token');
-    expect(html).toContain('620ms');
+    expect(html).toContain('6200ms');
+    expect(html).toContain('Cursor 创建 Run');
+    expect(html).toContain('Cursor 等待响应流');
+    expect(html).toContain('响应流建立后首字');
+    expect(html).toContain('5220ms');
     expect(html).toContain('LLM 总耗时');
+    expect(html).toContain('critical');
+  });
+
+  it('shows when embedding is skipped because the knowledge base has no vectors', () => {
+    const html = buildRAGMetricsSummaryHTML({
+      knowledgeMetrics: {
+        embeddingSkipped: true,
+        embeddingCacheHit: false,
+        timings: { embedding: 0, total: 0 },
+      },
+    });
+
+    expect(html).toContain('无文档向量，已跳过');
+  });
+
+  it('shows when web search is disabled for direct model answers', () => {
+    const html = buildRAGMetricsSummaryHTML({
+      timings: { webSearch: 0, total: 0 },
+      webSearchSkipped: true,
+      webSearchSkipReason: 'disabled',
+    });
+
+    expect(html).toContain('已关闭，模型直接回答');
   });
 });

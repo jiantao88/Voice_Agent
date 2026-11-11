@@ -1,4 +1,4 @@
-import { streamChat } from './gemini.js';
+import { getConfiguredChatModel, streamChat } from './gemini.js';
 import { ragOrchestrator } from './ragOrchestrator.js';
 import { conversationBuffer } from './conversationBuffer.js';
 import { interviewSessionStore } from './interviewSessionStore.js';
@@ -45,22 +45,43 @@ class InterviewEngine {
   }
 
   async #copilot(text, background, send, position) {
+    const pipelineStart = Date.now();
+    send('ai-progress', {
+      stage: 'rag',
+      message: '正在提取问题并检索知识',
+      elapsedMs: 0,
+    });
     conversationBuffer.addTurn('user', text);
     const contextHint = conversationBuffer.getSearchHint();
     const history = conversationBuffer.getRecentContext();
 
+    let detectedQuestion = text;
     const ragResponse = await ragOrchestrator.processTranscript(text, background, {
       position,
       contextHint,
       debug: true,
+      onQuestion: question => {
+        detectedQuestion = question;
+        send('ai-question', question);
+        send('ai-progress', {
+          stage: 'rag',
+          message: '问题识别完成，正在检索知识',
+          elapsedMs: Date.now() - pipelineStart,
+        });
+      },
     });
 
-    const extractedQ = ragResponse.extractedQuestion?.question || text;
-    send('ai-question', extractedQ);
+    const extractedQ = ragResponse.extractedQuestion?.question || detectedQuestion;
 
     if (ragResponse.debugTrace) {
       send('rag-debug', ragResponse.debugTrace);
     }
+    send('ai-progress', {
+      stage: 'llm',
+      message: `知识检索完成，正在等待 ${getConfiguredChatModel()} 首字`,
+      elapsedMs: Date.now() - pipelineStart,
+      ragMs: ragResponse.debugTrace?.timings?.total,
+    });
 
     let fullResponse = '';
     let llmMetrics = null;
@@ -68,14 +89,14 @@ class InterviewEngine {
     if (ragResponse.searchPerformed && ragResponse.context.combinedContext) {
       citations = ragResponse.context.citations;
       fullResponse = await this.#stream(send, [
-        { role: 'system', content: '你是一位专业的面试助手。基于提供的上下文和你的知识，给出最全面准确的回答。请用中文回答。' },
+        { role: 'system', content: '你是一位专业的面试助手。回答必须是一段简短、自然、可直接复述的中文口语，不要使用标题或列表。' },
         { role: 'user', content: buildContextualRAGPrompt(background, text, history, extractedQ, ragResponse.context.combinedContext) },
       ], { onMetrics: metrics => { llmMetrics = metrics; } });
       this.#sendRagTimingUpdate(send, ragResponse.debugTrace, llmMetrics);
       send('ai-stream-end', { citations });
     } else {
       fullResponse = await this.#stream(send, [
-        { role: 'system', content: '你是一位专业的面试助手，帮助面试者回答技术问题。请用中文回答，简洁有条理。' },
+        { role: 'system', content: '你是一位专业的面试助手。回答必须是一段简短、自然、可直接复述的中文口语，不要使用标题或列表。' },
         { role: 'user', content: buildPrompt(background, text) },
       ], { onMetrics: metrics => { llmMetrics = metrics; } });
       this.#sendRagTimingUpdate(send, ragResponse.debugTrace, llmMetrics);
@@ -87,9 +108,14 @@ class InterviewEngine {
   }
 
   async #stream(send, messages, options = {}) {
-    const model = process.env.MAIN_MODEL || 'vtrix-gemini-3-flash-preview';
+    const model = getConfiguredChatModel();
     const requestStart = Date.now();
-    const stream = await streamChat(messages, model);
+    let providerMetrics = {};
+    const stream = await streamChat(messages, model, {
+      onProviderMetrics: metrics => {
+        providerMetrics = metrics;
+      },
+    });
     const streamOpenLatency = Date.now() - requestStart;
     let full = '';
     let firstTokenLatency = null;
@@ -102,6 +128,7 @@ class InterviewEngine {
       }
     }
     options.onMetrics?.({
+      ...providerMetrics,
       model,
       streamOpen: streamOpenLatency,
       firstToken: firstTokenLatency ?? Date.now() - requestStart,

@@ -20,6 +20,7 @@ export function createSettings({ elements, electronAPI }) {
     systemAudioToggle.checked = localStorage.getItem('capture-system-audio') === 'true';
     handleAsrEngineChange();
     loadPositionOptions();
+    switchMode(currentMode);
   }
 
   function saveSettings() {
@@ -137,6 +138,8 @@ export function createSettings({ elements, electronAPI }) {
     currentMode = mode;
     modeCandidateBtn.classList.toggle('active', mode === 'candidate');
     modeInterviewerBtn.classList.toggle('active', mode === 'interviewer');
+    modeCandidateBtn.setAttribute('aria-pressed', String(mode === 'candidate'));
+    modeInterviewerBtn.setAttribute('aria-pressed', String(mode === 'interviewer'));
     candidatePanel.classList.toggle('hidden', mode !== 'candidate');
     interviewerPanel.classList.toggle('hidden', mode !== 'interviewer');
   }
@@ -156,13 +159,25 @@ export function createSettings({ elements, electronAPI }) {
 
   function renderHistory() {
     historyList.innerHTML = '';
+    if (history.length === 0) {
+      historyList.innerHTML = '<div class="empty-state compact"><div class="empty-title">还没有对话记录</div><div class="empty-copy">AI 生成的回答会自动保存在这里，方便临场回看。</div></div>';
+      return;
+    }
     for (const item of history) {
       const div = document.createElement('div');
       div.className = 'history-item';
+      div.tabIndex = 0;
+      div.setAttribute('role', 'button');
       div.innerHTML = `<div class="history-question">${item.question}</div><div class="history-meta">${item.time} · ${item.mode === 'candidate' ? '面试者' : '面试官'}</div>`;
-      div.addEventListener('click', () => {
+      const openHistoryItem = () => {
         const target = currentMode === 'candidate' ? elements.aiResponse : elements.interviewerResponse;
         target.innerHTML = item.answer.replace(/\n/g, '<br>');
+      };
+      div.addEventListener('click', openHistoryItem);
+      div.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        openHistoryItem();
       });
       historyList.appendChild(div);
     }
@@ -180,7 +195,7 @@ export function createSettings({ elements, electronAPI }) {
     if (!result.success) return;
     const pdfList = elements.pdfList;
     if (result.pdfs.length === 0) {
-      pdfList.innerHTML = '<div class="placeholder-text">上传简历或技术文档，AI 自动分析并生成面试知识库</div>';
+      pdfList.innerHTML = '<div class="empty-state compact"><div class="empty-title">还没有知识来源</div><div class="empty-copy">上传简历或技术文档后，会自动生成可检索的知识片段。</div></div>';
       return;
     }
     pdfList.innerHTML = '';
@@ -189,7 +204,19 @@ export function createSettings({ elements, electronAPI }) {
       div.className = 'pdf-item';
       div.innerHTML = `<span class="pdf-name">${pdf.filename}</span><span class="pdf-chunks">${pdf.chunks} 条</span><button class="small-btn danger" data-filename="${pdf.filename}">删除</button>`;
       div.querySelector('button').addEventListener('click', async (e) => {
-        await electronAPI.deletePDF(e.target.dataset.filename);
+        const button = e.currentTarget;
+        if (button.dataset.confirm !== 'true') {
+          button.dataset.confirm = 'true';
+          button.textContent = '确认删除';
+          button.classList.add('pending-danger');
+          setTimeout(() => {
+            button.dataset.confirm = 'false';
+            button.textContent = '删除';
+            button.classList.remove('pending-danger');
+          }, 2500);
+          return;
+        }
+        await electronAPI.deletePDF(button.dataset.filename);
         refreshPDFList();
       });
       pdfList.appendChild(div);
@@ -199,10 +226,10 @@ export function createSettings({ elements, electronAPI }) {
   elements.uploadPDFBtn.addEventListener('click', async () => {
     elements.agentPanel.classList.remove('hidden');
     elements.agentSteps.innerHTML = '';
-    elements.agentContent.innerHTML = '<div class="placeholder-text">等待选择文件...</div>';
+    elements.agentContent.innerHTML = '<div class="empty-state compact"><div class="empty-title">等待选择文件</div><div class="empty-copy">选择 PDF 或 Markdown 后会开始解析。</div></div>';
     const result = await electronAPI.uploadPDF();
     if (!result.success && !result.canceled) {
-      elements.agentContent.innerHTML = `<div style="color:#e55">错误: ${result.error || '上传失败'}</div>`;
+      elements.agentContent.innerHTML = `<div class="inline-error">上传失败：${result.error || '请稍后重试'}</div>`;
     }
     refreshPDFList();
   });

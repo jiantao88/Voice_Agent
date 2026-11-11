@@ -13,6 +13,48 @@ export function createKnowledgeBase({ elements, electronAPI, refreshPDFList }) {
   let kbEditingChunkId = null;
   let kbViewMode = 'list';
 
+  function enableKeyboardAction(element, action) {
+    element.tabIndex = 0;
+    element.setAttribute('role', 'button');
+    element.addEventListener('click', action);
+    element.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return;
+      event.preventDefault();
+      action(event);
+    });
+  }
+
+  function setEditorError(message) {
+    let error = kbDrawer.querySelector('.kb-editor-error');
+    if (!message) {
+      error?.remove();
+      return;
+    }
+    if (!error) {
+      error = document.createElement('div');
+      error.className = 'inline-error kb-editor-error';
+      kbDrawer.querySelector('.kb-drawer-body')?.appendChild(error);
+    }
+    error.textContent = message;
+  }
+
+  function confirmContextDelete(element, message, onConfirm) {
+    if (element.dataset.confirmDelete === 'true') {
+      onConfirm();
+      return;
+    }
+    element.dataset.confirmDelete = 'true';
+    element.classList.add('pending-danger');
+    const badge = element.querySelector('.kb-group-badge');
+    const previousText = badge?.textContent || '';
+    if (badge) badge.textContent = message;
+    setTimeout(() => {
+      element.dataset.confirmDelete = 'false';
+      element.classList.remove('pending-danger');
+      if (badge) badge.textContent = previousText;
+    }, 2500);
+  }
+
   manageKBBtn.addEventListener('click', () => { kbFullpage.classList.remove('hidden'); loadKBData(); });
   kbBackBtn.addEventListener('click', () => { kbFullpage.classList.add('hidden'); closeDrawer(); });
   kbUploadBtn.addEventListener('click', async () => {
@@ -34,8 +76,19 @@ export function createKnowledgeBase({ elements, electronAPI, refreshPDFList }) {
     }
   });
 
-  kbViewList.addEventListener('click', () => { kbViewMode = 'list'; kbViewList.classList.add('active'); kbViewGrid.classList.remove('active'); kbChunkList.classList.remove('grid'); });
-  kbViewGrid.addEventListener('click', () => { kbViewMode = 'grid'; kbViewGrid.classList.add('active'); kbViewList.classList.remove('active'); kbChunkList.classList.add('grid'); });
+  function setViewMode(mode) {
+    kbViewMode = mode;
+    const isList = mode === 'list';
+    kbViewList.classList.toggle('active', isList);
+    kbViewGrid.classList.toggle('active', !isList);
+    kbViewList.setAttribute('aria-pressed', String(isList));
+    kbViewGrid.setAttribute('aria-pressed', String(!isList));
+    kbChunkList.classList.toggle('grid', !isList);
+  }
+
+  kbViewList.addEventListener('click', () => setViewMode('list'));
+  kbViewGrid.addEventListener('click', () => setViewMode('grid'));
+  setViewMode(kbViewMode);
 
   // --- 新建分组 (inline form) ---
   kbAddGroupBtn.addEventListener('click', () => {
@@ -101,7 +154,11 @@ export function createKnowledgeBase({ elements, electronAPI, refreshPDFList }) {
 
   kbEditorSave.addEventListener('click', async () => {
     const content = kbEditorContent.value.trim();
-    if (!content) return;
+    if (!content) {
+      setEditorError('内容不能为空。');
+      return;
+    }
+    setEditorError('');
     kbEditorSave.disabled = true;
     kbEditorSave.textContent = '保存中...';
 
@@ -118,7 +175,7 @@ export function createKnowledgeBase({ elements, electronAPI, refreshPDFList }) {
       loadChunks();
       refreshPDFList();
     } catch (err) {
-      alert('保存失败: ' + err.message);
+      setEditorError(`保存失败：${err.message || '请稍后重试'}`);
     } finally {
       kbEditorSave.disabled = false;
       kbEditorSave.textContent = '保存';
@@ -144,7 +201,7 @@ export function createKnowledgeBase({ elements, electronAPI, refreshPDFList }) {
       const div = document.createElement('div');
       div.className = `kb-file-item${kbActiveFile === pdf.filename ? ' active' : ''}`;
       div.innerHTML = `<span class="kb-file-icon">📄</span><span class="kb-file-name">${pdf.filename}</span><span class="kb-file-badge">${pdf.chunks}</span>`;
-      div.addEventListener('click', () => {
+      enableKeyboardAction(div, () => {
         const wasActive = kbActiveFile === pdf.filename;
         kbActiveFile = wasActive ? '' : pdf.filename;
         loadFiles();
@@ -202,7 +259,7 @@ export function createKnowledgeBase({ elements, electronAPI, refreshPDFList }) {
     const allItem = document.createElement('div');
     allItem.className = `kb-group-item${kbActivePosition === '' && kbActiveDomain === '' ? ' active' : ''}`;
     allItem.innerHTML = `<span class="kb-group-icon">📁</span><span class="kb-group-name">全部</span>`;
-    allItem.addEventListener('click', () => { kbActivePosition = ''; kbActiveDomain = ''; renderSidebarGroups(); loadChunks(); });
+    enableKeyboardAction(allItem, () => { kbActivePosition = ''; kbActiveDomain = ''; renderSidebarGroups(); loadChunks(); });
     kbGroupList.appendChild(allItem);
 
     for (const pos of (kbGroups.positions || [])) {
@@ -210,7 +267,7 @@ export function createKnowledgeBase({ elements, electronAPI, refreshPDFList }) {
       const posItem = document.createElement('div');
       posItem.className = `kb-group-item position${isExpanded ? ' expanded' : ''}${kbActivePosition === pos.id && kbActiveDomain === '' ? ' active' : ''}`;
       posItem.innerHTML = `<span class="kb-group-icon">${isExpanded ? '▼' : '▶'}</span><span class="kb-group-name">${pos.name}</span><span class="kb-group-badge">${pos.domains.length}</span>`;
-      posItem.addEventListener('click', () => {
+      enableKeyboardAction(posItem, () => {
         if (kbActivePosition === pos.id && kbActiveDomain === '') {
           kbActivePosition = ''; kbActiveDomain = '';
         } else {
@@ -220,12 +277,12 @@ export function createKnowledgeBase({ elements, electronAPI, refreshPDFList }) {
       });
       posItem.addEventListener('contextmenu', (e) => {
         e.preventDefault();
-        if (confirm(`删除岗位「${pos.name}」及其所有领域？（不会删除知识片段）`)) {
+        confirmContextDelete(posItem, '再次右键删除', () => {
           kbGroups.positions = kbGroups.positions.filter(p => p.id !== pos.id);
           electronAPI.saveGroups(kbGroups);
           if (kbActivePosition === pos.id) { kbActivePosition = ''; kbActiveDomain = ''; }
           renderSidebarGroups();
-        }
+        });
       });
       kbGroupList.appendChild(posItem);
 
@@ -235,19 +292,19 @@ export function createKnowledgeBase({ elements, electronAPI, refreshPDFList }) {
           domItem.className = `kb-group-item domain${kbActiveDomain === domain.id ? ' active' : ''}`;
           domItem.innerHTML = `<span class="kb-group-icon">·</span><span class="kb-group-name">${domain.name}</span>`;
           domItem.style.paddingLeft = '28px';
-          domItem.addEventListener('click', (e) => {
+          enableKeyboardAction(domItem, (e) => {
             e.stopPropagation();
             kbActiveDomain = kbActiveDomain === domain.id ? '' : domain.id;
             renderSidebarGroups(); loadChunks();
           });
           domItem.addEventListener('contextmenu', (e) => {
             e.preventDefault();
-            if (confirm(`删除领域「${domain.name}」？（不会删除知识片段）`)) {
+            confirmContextDelete(domItem, '再次右键删除', () => {
               pos.domains = pos.domains.filter(d => d.id !== domain.id);
               electronAPI.saveGroups(kbGroups);
               if (kbActiveDomain === domain.id) kbActiveDomain = '';
               renderSidebarGroups();
-            }
+            });
           });
           kbGroupList.appendChild(domItem);
         }
@@ -271,7 +328,7 @@ export function createKnowledgeBase({ elements, electronAPI, refreshPDFList }) {
 
     kbChunkList.innerHTML = '';
     if (chunks.length === 0) {
-      kbChunkList.innerHTML = `<div class="kb-empty"><div class="kb-empty-icon">📚</div><div class="kb-empty-text">还没有知识片段</div><div class="kb-empty-hint">上传 PDF 或 Markdown 文档，或手动添加知识</div></div>`;
+      kbChunkList.innerHTML = '<div class="empty-state"><div class="empty-title">没有匹配的知识片段</div><div class="empty-copy">上传文档、手动添加，或换一个搜索词再试。</div></div>';
       return;
     }
 
@@ -287,7 +344,18 @@ export function createKnowledgeBase({ elements, electronAPI, refreshPDFList }) {
       div.querySelector('[data-action="edit"]').addEventListener('click', (e) => { e.stopPropagation(); openDrawer(chunk); });
       div.querySelector('[data-action="delete"]').addEventListener('click', async (e) => {
         e.stopPropagation();
-        if (!confirm('确认删除这条知识片段？')) return;
+        const button = e.currentTarget;
+        if (button.dataset.confirm !== 'true') {
+          button.dataset.confirm = 'true';
+          button.textContent = '确认删除';
+          button.classList.add('pending-danger');
+          setTimeout(() => {
+            button.dataset.confirm = 'false';
+            button.textContent = '删除';
+            button.classList.remove('pending-danger');
+          }, 2500);
+          return;
+        }
         await electronAPI.deleteChunk(chunk.id);
         loadChunks();
       });
@@ -308,6 +376,7 @@ export function createKnowledgeBase({ elements, electronAPI, refreshPDFList }) {
   }
 
   function openDrawer(chunk) {
+    setEditorError('');
     kbEditingChunkId = chunk ? chunk.id : null;
     kbEditorTitle.textContent = chunk ? '编辑知识片段' : '添加知识片段';
     kbEditorContent.value = chunk ? chunk.content : '';

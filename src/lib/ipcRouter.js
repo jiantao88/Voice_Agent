@@ -6,6 +6,7 @@ export function registerIPC(routes, context = {}) {
       try {
         return await handler(context, ...args);
       } catch (err) {
+        console.error(`[IPC] ${channel} failed:`, err);
         return { success: false, error: err.message };
       }
     });

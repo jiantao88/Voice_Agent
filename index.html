@@ -14,8 +14,8 @@
         </div>
         <div class="header-center">
           <div class="mode-switch">
-            <button class="mode-btn active" id="modeCandidateBtn" data-mode="candidate">面试者模式</button>
-            <button class="mode-btn" id="modeInterviewerBtn" data-mode="interviewer">面试官模式</button>
+            <button class="mode-btn active" id="modeCandidateBtn" data-mode="candidate" aria-pressed="true">面试者模式</button>
+            <button class="mode-btn" id="modeInterviewerBtn" data-mode="interviewer" aria-pressed="false">面试官模式</button>
           </div>
           <select id="positionSelect" class="position-select" title="当前面试岗位">
             <option value="">全部岗位</option>
@@ -31,8 +31,8 @@
       </header>
 
       <!-- 设置面板 -->
-      <div class="settings-panel hidden" id="settingsPanel">
-        <h3>设置</h3>
+      <div class="settings-panel hidden" id="settingsPanel" aria-labelledby="settingsTitle">
+        <h2 class="settings-title" id="settingsTitle">设置</h2>
         <div class="setting-item">
           <label>识别语言</label>
           <select id="langSelect">
@@ -53,8 +53,8 @@
         <div class="setting-item">
           <label>语音识别引擎</label>
           <select id="asrEngineSelect">
-            <option value="doubao">云端识别（豆包）</option>
-            <option value="local">本地识别（Paraformer）</option>
+            <option value="doubao">云端识别（豆包，技术词更准）</option>
+            <option value="local">本地识别（Paraformer，离线更快）</option>
           </select>
         </div>
         <div class="setting-item model-status-item hidden" id="modelStatusItem">
@@ -71,7 +71,7 @@
       </div>
 
       <!-- 主内容：双栏布局 -->
-      <div class="main-content">
+      <main class="main-content">
         <!-- 左侧：转写 + 知识库 -->
         <div class="panel panel-left">
           <div class="panel-section transcript-section">
@@ -82,14 +82,17 @@
               </div>
             </div>
             <div class="transcript-area" id="transcriptArea">
-              <div class="placeholder-text">点击下方按钮开始录音...</div>
+              <div class="empty-state compact">
+                <div class="empty-title">等待语音输入</div>
+                <div class="empty-copy">开始录音后，转写内容会按段落出现在这里。</div>
+              </div>
             </div>
             <div class="record-controls">
               <button class="record-btn" id="recordBtn">
                 <span class="record-icon" id="recordIcon"></span>
                 <span id="recordLabel">开始录音</span>
               </button>
-              <span class="record-status" id="statusText"></span>
+              <span class="record-status" id="statusText" aria-live="polite"></span>
             </div>
           </div>
 
@@ -110,9 +113,12 @@
 
             <!-- 知识点列表 -->
             <div class="pdf-list" id="pdfList">
-              <div class="placeholder-text">上传简历或技术文档，AI 自动分析并生成面试知识库</div>
+              <div class="empty-state compact">
+                <div class="empty-title">还没有知识来源</div>
+                <div class="empty-copy">上传简历或技术文档后，会自动生成可检索的知识片段。</div>
+              </div>
             </div>
-            <div class="pdf-status" id="pdfStatus"></div>
+            <div class="pdf-status" id="pdfStatus" aria-live="polite"></div>
           </div>
         </div>
 
@@ -125,19 +131,27 @@
               <button class="small-btn" id="triggerAIBtn">手动触发 AI</button>
             </div>
             <div class="ai-question" id="aiQuestion"></div>
-            <div class="ai-response" id="aiResponse">
-              <div class="placeholder-text">AI 回答将显示在这里...</div>
-            </div>
-            <div class="ai-citations" id="aiCitations"></div>
-
-            <!-- RAG 调试面板 -->
-            <div class="rag-debug-panel hidden" id="ragDebugPanel">
-              <div class="rag-debug-toggle" id="ragDebugToggle">
-                <span>RAG 调试详情</span>
-                <span class="debug-arrow">▸</span>
+            <div class="ai-response" id="aiResponse" aria-live="polite" aria-busy="false">
+              <div class="empty-state">
+                <div class="empty-title">AI 回答会显示在这里</div>
+                <div class="empty-copy">选中转写段落后手动触发，或等待识别到问题后自动生成。</div>
               </div>
-              <div class="rag-debug-content hidden" id="ragDebugContent"></div>
             </div>
+            <details class="answer-evidence hidden" id="answerEvidence">
+              <summary><span id="answerEvidenceLabel">回答依据</span><span class="answer-evidence-hint">按需查看</span></summary>
+              <div class="answer-evidence-body">
+                <div class="ai-citations" id="aiCitations"></div>
+
+                <!-- RAG 调试面板 -->
+                <div class="rag-debug-panel hidden" id="ragDebugPanel">
+                  <button class="rag-debug-toggle" id="ragDebugToggle" type="button" aria-expanded="false" aria-controls="ragDebugContent">
+                    <span>RAG 调试详情</span>
+                    <span class="debug-arrow">▸</span>
+                  </button>
+                  <div class="rag-debug-content hidden" id="ragDebugContent"></div>
+                </div>
+              </div>
+            </details>
           </div>
 
           <!-- 面试官模式 -->
@@ -155,37 +169,50 @@
                 <button class="small-btn" id="evaluateAnswerBtn">评估回答</button>
               </div>
             </div>
-            <div class="ai-response" id="interviewerResponse">
-              <div class="placeholder-text">AI 分析将显示在这里...</div>
-            </div>
-          </div>
-
-          <!-- 历史记录 -->
-          <div class="panel-section history-section">
-            <div class="section-header">
-              <h2>对话历史</h2>
-              <button class="small-btn" id="clearHistoryBtn">清空</button>
-            </div>
-            <div class="history-list" id="historyList"></div>
-          </div>
-
-          <!-- 历史面试复盘 -->
-          <div class="panel-section review-section">
-            <div class="section-header">
-              <h2>历史面试</h2>
-              <button class="small-btn" id="reviewRefreshBtn">刷新</button>
-            </div>
-            <div class="review-session-list" id="reviewSessionList"></div>
-            <div class="review-detail-panel hidden" id="reviewDetailPanel">
-              <div class="review-detail-header">
-                <h3 id="reviewDetailTitle">面试复盘</h3>
-                <button class="small-btn" id="reviewDetailClose">收起</button>
+            <div class="ai-response" id="interviewerResponse" aria-live="polite" aria-busy="false">
+              <div class="empty-state">
+                <div class="empty-title">面试官分析会显示在这里</div>
+                <div class="empty-copy">输入 JD 后，可生成问题建议；选中回答后可做评估。</div>
               </div>
-              <div class="review-detail-content" id="reviewDetailContent"></div>
+            </div>
+          </div>
+
+          <!-- 辅助记录 -->
+          <div class="panel-section support-section collapsed" id="supportSection" aria-labelledby="supportTitle">
+            <div class="section-header support-header">
+              <h2 id="supportTitle">辅助记录</h2>
+              <div class="support-header-actions">
+                <div class="support-tabs" role="tablist" aria-label="辅助记录">
+                  <button class="support-tab active" id="supportHistoryTab" type="button" role="tab" aria-selected="true" aria-controls="supportHistoryPanel">对话</button>
+                  <button class="support-tab" id="supportReviewTab" type="button" role="tab" aria-selected="false" aria-controls="supportReviewPanel">复盘</button>
+                </div>
+                <button class="support-toggle" id="supportToggle" type="button" aria-expanded="false" aria-controls="supportHistoryPanel supportReviewPanel">查看</button>
+              </div>
+            </div>
+            <div class="support-panel" id="supportHistoryPanel" role="tabpanel" aria-labelledby="supportHistoryTab">
+              <div class="support-panel-header">
+                <span>最近对话</span>
+                <button class="small-btn" id="clearHistoryBtn">清空</button>
+              </div>
+              <div class="history-list" id="historyList"></div>
+            </div>
+            <div class="support-panel hidden" id="supportReviewPanel" role="tabpanel" aria-labelledby="supportReviewTab">
+              <div class="support-panel-header">
+                <span>历史面试</span>
+                <button class="small-btn" id="reviewRefreshBtn">刷新</button>
+              </div>
+              <div class="review-session-list" id="reviewSessionList"></div>
+              <div class="review-detail-panel hidden" id="reviewDetailPanel">
+                <div class="review-detail-header">
+                  <h3 id="reviewDetailTitle">面试复盘</h3>
+                  <button class="small-btn" id="reviewDetailClose">收起</button>
+                </div>
+                <div class="review-detail-content" id="reviewDetailContent"></div>
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      </main>
 
       <!-- 知识库管理全屏页面 -->
       <div class="kb-fullpage hidden" id="kbFullpage">

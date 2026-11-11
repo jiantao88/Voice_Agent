@@ -1,17 +1,13 @@
+import {
+  resampleForASR,
+  resolveTrackSampleRate,
+  shouldRebuildSystemAudioContext,
+} from './audioProcessing.js';
+
 const SILENCE_THRESHOLD = 0.01;
 const SILENCE_DURATION_MS = 1500;
 const ASR_SAMPLE_RATE = 16000;
-
-function downsample(float32, fromRate, toRate) {
-  if (fromRate === toRate) return float32;
-  const ratio = fromRate / toRate;
-  const outLen = Math.floor(float32.length / ratio);
-  const out = new Float32Array(outLen);
-  for (let i = 0; i < outLen; i++) {
-    out[i] = float32[Math.floor(i * ratio)];
-  }
-  return out;
-}
+const DUAL_STREAM_STATUS = '正在实时识别（含系统音频 · 麦克风 / 系统音频分路）';
 
 export function createAudioRecorder({ elements, segmentManager, electronAPI, getActivePosition, getCurrentMode, onReviewComplete }) {
   const { recordBtn, recordLabel, statusText, langSelect, asrEngineSelect, audioDeviceSelect, systemAudioToggle } = elements;
@@ -21,12 +17,17 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
   let systemAudioStream = null;
   let micAudioContext = null;
   let sysAudioContext = null;
+  let sysSourceNode = null;
+  let sysProcessor = null;
+  let sysSilentGain = null;
+  let systemAudioTrack = null;
   let processors = [];
   let dualStream = false;
   let captureSystemAudio = localStorage.getItem('capture-system-audio') === 'true';
   let reviewSessionActive = false;
   let isStarting = false;
   let isStopping = false;
+  let rebuildingSystemGraph = false;
 
   const silenceState = {};
   const audioLevels = {};
@@ -64,7 +65,7 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
     let handlerCallCount = 0;
     return (e) => {
       const raw = e.inputBuffer.getChannelData(0);
-      const float32 = downsample(raw, nativeSampleRate, ASR_SAMPLE_RATE);
+      const float32 = resampleForASR(raw, nativeSampleRate, ASR_SAMPLE_RATE);
 
       let sum = 0;
       for (let i = 0; i < float32.length; i++) sum += float32[i] * float32[i];
@@ -100,6 +101,99 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
     };
   }
 
+  async function createSystemAudioContext(preferredRate) {
+    if (preferredRate) {
+      try {
+        return new AudioContext({ sampleRate: preferredRate });
+      } catch (err) {
+        console.warn(`[DualStream] Unable to create AudioContext at ${preferredRate}Hz, falling back:`, err.message);
+      }
+    }
+    return new AudioContext();
+  }
+
+  function detachSystemGraphNodes() {
+    if (sysProcessor) {
+      try { sysProcessor.disconnect(); } catch {}
+      processors = processors.filter(p => p !== sysProcessor);
+      sysProcessor = null;
+    }
+    if (sysSourceNode) {
+      try { sysSourceNode.disconnect(); } catch {}
+      sysSourceNode = null;
+    }
+    if (sysSilentGain) {
+      try { sysSilentGain.disconnect(); } catch {}
+      sysSilentGain = null;
+    }
+  }
+
+  async function closeSystemAudioContext() {
+    detachSystemGraphNodes();
+    if (sysAudioContext) {
+      if (sysAudioContext.state !== 'closed') {
+        await sysAudioContext.close().catch(() => null);
+      }
+      sysAudioContext = null;
+    }
+  }
+
+  function connectSystemAudioGraph() {
+    if (!sysAudioContext || !systemAudioStream) {
+      throw new Error('系统音频上下文未就绪');
+    }
+
+    detachSystemGraphNodes();
+
+    sysSourceNode = sysAudioContext.createMediaStreamSource(systemAudioStream);
+    sysProcessor = sysAudioContext.createScriptProcessor(4096, 1, 1);
+    sysProcessor.onaudioprocess = createAudioHandler('system', sysAudioContext.sampleRate);
+    sysSilentGain = sysAudioContext.createGain();
+    sysSilentGain.gain.value = 0;
+
+    sysSourceNode.connect(sysProcessor);
+    sysProcessor.connect(sysSilentGain);
+    sysSilentGain.connect(sysAudioContext.destination);
+
+    processors = processors.filter(p => p !== sysProcessor);
+    processors.push(sysProcessor);
+    return sysSourceNode;
+  }
+
+  function setupSystemAudioTrackListeners(track) {
+    systemAudioTrack = track;
+    track.addEventListener('ended', () => console.warn('[DualStream] System audio track ENDED'));
+    track.addEventListener('mute', () => console.warn('[DualStream] System audio track MUTED'));
+    track.addEventListener('unmute', () => {
+      console.log('[DualStream] System audio track UNMUTED');
+      rebuildSystemAudioGraphIfNeeded().catch((err) => {
+        console.warn('[DualStream] Failed to rebuild system audio graph:', err.message);
+      });
+    });
+  }
+
+  async function rebuildSystemAudioGraphIfNeeded() {
+    if (!dualStream || !systemAudioTrack || rebuildingSystemGraph) return false;
+
+    const trackRate = resolveTrackSampleRate(systemAudioTrack.getSettings());
+    const currentRate = sysAudioContext?.sampleRate;
+    if (!shouldRebuildSystemAudioContext(currentRate, trackRate)) return false;
+
+    rebuildingSystemGraph = true;
+    try {
+      console.log(`[DualStream] Recreating system AudioContext: ${currentRate}Hz -> ${trackRate}Hz`);
+      await closeSystemAudioContext();
+      sysAudioContext = await createSystemAudioContext(trackRate);
+      if (sysAudioContext.state === 'suspended') {
+        await sysAudioContext.resume();
+      }
+      connectSystemAudioGraph();
+      return true;
+    } finally {
+      rebuildingSystemGraph = false;
+    }
+  }
+
   systemAudioToggle.addEventListener('change', () => {
     captureSystemAudio = systemAudioToggle.checked;
     localStorage.setItem('capture-system-audio', captureSystemAudio);
@@ -114,7 +208,16 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
     isStarting = true;
     recordBtn.disabled = true;
     try {
-      const constraints = { audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } };
+      const constraints = {
+        audio: {
+          channelCount: 1,
+          sampleRate: { ideal: ASR_SAMPLE_RATE },
+          sampleSize: { ideal: 16 },
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      };
       const deviceId = audioDeviceSelect.value;
       if (deviceId) constraints.audio.deviceId = { exact: deviceId };
 
@@ -156,6 +259,7 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
       if (systemAudioStream) {
         systemAudioStream.getTracks().forEach(t => t.stop());
         systemAudioStream = null;
+        systemAudioTrack = null;
         await electronAPI.disableLoopbackAudio();
       }
 
@@ -190,7 +294,6 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
     const baseSettings = { lang: langSelect.value, asrEngine: asrEngineSelect.value };
 
     let sysSource = null;
-    let sysSampleRate = ASR_SAMPLE_RATE;
 
     if (captureSystemAudio) {
       try {
@@ -206,25 +309,27 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
         if (audioTracks.length === 0) {
           throw new Error('没有获取到系统音频轨道');
         }
-        if (audioTracks.length > 0) {
-          const t = audioTracks[0];
-          console.log(`[DualStream] Track state: ${t.readyState}, muted: ${t.muted}, enabled: ${t.enabled}`);
-          console.log(`[DualStream] Track settings:`, JSON.stringify(t.getSettings()));
-          t.addEventListener('ended', () => console.warn('[DualStream] System audio track ENDED'));
-          t.addEventListener('mute', () => console.warn('[DualStream] System audio track MUTED'));
-          t.addEventListener('unmute', () => console.log('[DualStream] System audio track UNMUTED'));
-        }
 
-        sysAudioContext = new AudioContext();
-        sysSampleRate = sysAudioContext.sampleRate;
-        sysSource = sysAudioContext.createMediaStreamSource(systemAudioStream);
+        const track = audioTracks[0];
+        console.log(`[DualStream] Track state: ${track.readyState}, muted: ${track.muted}, enabled: ${track.enabled}`);
+        console.log(`[DualStream] Track settings:`, JSON.stringify(track.getSettings()));
+        setupSystemAudioTrackListeners(track);
+
+        const preferredRate = resolveTrackSampleRate(track.getSettings());
+        sysAudioContext = await createSystemAudioContext(preferredRate);
+        if (sysAudioContext.state === 'suspended') {
+          await sysAudioContext.resume();
+        }
+        console.log(`[DualStream] System AudioContext sampleRate: ${sysAudioContext.sampleRate}Hz (preferred: ${preferredRate || 'default'})`);
+        sysSource = connectSystemAudioGraph();
       } catch (err) {
         console.warn('系统音频捕获失败，仅使用麦克风:', err.message);
         if (systemAudioStream) {
           systemAudioStream.getTracks().forEach(t => t.stop());
         }
         systemAudioStream = null;
-        if (sysAudioContext) { sysAudioContext.close(); sysAudioContext = null; }
+        systemAudioTrack = null;
+        await closeSystemAudioContext();
         await electronAPI.disableLoopbackAudio().catch(() => null);
       }
     }
@@ -235,34 +340,27 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
     if (sysSource) {
       dualStream = true;
 
-      await electronAPI.startStream({ ...baseSettings, sourceId: 'mic' });
-      await electronAPI.startStream({ ...baseSettings, sourceId: 'system' });
+      await electronAPI.startStream({ ...baseSettings, sourceId: 'mic', enableSpeakerInfo: false });
+      await electronAPI.startStream({ ...baseSettings, sourceId: 'system', enableSpeakerInfo: false });
 
       resetSilence('mic');
       resetSilence('system');
 
       const micProcessor = micAudioContext.createScriptProcessor(4096, 1, 1);
-      micProcessor.onaudioprocess = createAudioHandler('mic', ASR_SAMPLE_RATE);
+      micProcessor.onaudioprocess = createAudioHandler('mic', micAudioContext.sampleRate);
       micSource.connect(micProcessor);
       micProcessor.connect(micAudioContext.destination);
 
-      const sysProcessor = sysAudioContext.createScriptProcessor(4096, 1, 1);
-      sysProcessor.onaudioprocess = createAudioHandler('system', sysSampleRate);
-      sysSource.connect(sysProcessor);
-      const silentGain = sysAudioContext.createGain();
-      silentGain.gain.value = 0;
-      sysProcessor.connect(silentGain);
-      silentGain.connect(sysAudioContext.destination);
-
-      processors = [micProcessor, sysProcessor];
+      processors = processors.filter(p => p !== micProcessor);
+      processors.unshift(micProcessor);
 
       segmentManager.startNewSegment('mic');
       segmentManager.startNewSegment('system');
       silenceState['mic'].hasSpokenInSegment = false;
       silenceState['system'].hasSpokenInSegment = false;
 
-      statusText.textContent = '正在实时识别（含系统音频 · 说话人分离）...';
-      startStatusLevelMonitor('正在实时识别（含系统音频 · 说话人分离）');
+      statusText.textContent = `${DUAL_STREAM_STATUS}...`;
+      startStatusLevelMonitor(DUAL_STREAM_STATUS);
     } else {
       dualStream = false;
 
@@ -272,7 +370,7 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
       resetSilence('default');
 
       const processor = micAudioContext.createScriptProcessor(4096, 1, 1);
-      processor.onaudioprocess = createAudioHandler('default', ASR_SAMPLE_RATE);
+      processor.onaudioprocess = createAudioHandler('default', micAudioContext.sampleRate);
 
       micSource.connect(processor);
       processor.connect(micAudioContext.destination);
@@ -292,10 +390,15 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
 
   async function stopStreaming() {
     stopStatusLevelMonitor();
-    for (const p of processors) p.disconnect();
+    for (const p of processors) {
+      try { p.disconnect(); } catch {}
+    }
     processors = [];
+    sysProcessor = null;
+    sysSourceNode = null;
+    sysSilentGain = null;
     if (micAudioContext) { micAudioContext.close(); micAudioContext = null; }
-    if (sysAudioContext) { sysAudioContext.close(); sysAudioContext = null; }
+    await closeSystemAudioContext();
 
     if (dualStream) {
       await electronAPI.stopStream('mic');

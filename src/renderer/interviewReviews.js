@@ -100,7 +100,7 @@ export function createInterviewReviews({ elements, electronAPI }) {
   function renderSessionList(sessions) {
     reviewSessionList.innerHTML = '';
     if (sessions.length === 0) {
-      reviewSessionList.innerHTML = '<div class="review-empty">录音结束后会在这里生成复盘。</div>';
+      reviewSessionList.innerHTML = '<div class="empty-state compact"><div class="empty-title">还没有历史复盘</div><div class="empty-copy">一次录音结束后，会在这里沉淀问题、薄弱点和入库结果。</div></div>';
       return;
     }
     for (const session of sessions) {

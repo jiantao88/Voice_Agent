@@ -1,12 +1,18 @@
+export const CANDIDATE_ANSWER_INSTRUCTION = `请直接给出一段候选人可以自然说出口的中文回答：
+- 只写一段连贯口语，不使用标题、列表、代码块或“你可以这样回答”等引导语
+- 控制在 3-5 句、约 100-180 个中文字符，确保首屏无需滚动即可读完
+- 先回答核心结论，再补充关键实现或取舍；不要展开可能的追问方向
+- 保留必要的英文技术名词，但避免堆砌术语`;
+
 export function buildPrompt(bg, conversation) {
-  return `You are an expert AI interview assistant helping with technical interview questions. Provide clear, concise, and helpful responses based on your knowledge.
+  return `你是一位专业的技术面试助手，帮助候选人快速组织可直接复述的回答。
 
-${bg ? `Background Context: ${bg}` : ''}
+${bg ? `背景信息：${bg}` : ''}
 
-Recent Interview Conversation:
+当前面试问题：
 ${conversation}
 
-Provide a helpful response:`;
+${CANDIDATE_ANSWER_INSTRUCTION}`;
 }
 
 export function buildKnowledgeCheckPrompt(conversation) {
@@ -47,7 +53,7 @@ export function buildContextualRAGPrompt(bg, conversation, history, extractedQue
     ? `\n对话历史（用于理解追问上下文）:\n${history}\n`
     : '';
 
-  return `你是一位专业的面试助手。基于提供的知识库上下文、对话历史和你的专业知识，给出最全面准确的回答。
+  return `你是一位专业的面试助手。基于提供的知识库上下文、对话历史和你的专业知识，为候选人组织准确、可直接复述的回答。
 
 知识库上下文:
 ${context}
@@ -56,7 +62,7 @@ ${bg ? `背景信息: ${bg}` : ''}
 ${historyBlock}
 当前问题: ${extractedQuestion}
 
-请用中文回答，简洁有条理，重点突出:`;
+${CANDIDATE_ANSWER_INSTRUCTION}`;
 }
 
 export function buildSummarizerPrompt(text) {

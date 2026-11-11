@@ -3,6 +3,7 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import WebSocket from 'ws';
 import { startLocal, feedAudioLocal, stopLocal } from './localASR.js';
+import { normalizeASRResult } from './asrTextNormalizer.js';
 
 // ============================================================
 // 豆包流式语音识别 - 二进制协议
@@ -13,6 +14,24 @@ const DOUBAO_CONFIG = {
   wsUrl: 'wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async',
   get apiKey() { return process.env.DOUBAO_API_KEY; },
 };
+
+const DEFAULT_DOUBAO_HOTWORDS = [
+  'React Native',
+  'JavaScript',
+  'TypeScript',
+  'Node JS',
+  'JSI',
+  'Fabric',
+  'TurboModules',
+  'Hermes',
+  'Metro',
+  'Expo',
+  'Redux',
+  'Zustand',
+  '原型链',
+  '事件循环',
+  '新架构',
+];
 
 const PROTOCOL_VERSION = 0b0001;
 const HEADER_SIZE = 0b0001;
@@ -33,27 +52,90 @@ function buildHeader(msgType, msgFlags, serialization, compression) {
   return Buffer.from([byte0, byte1, byte2, 0x00]);
 }
 
-function buildFullClientRequest(lang) {
+function getDoubaoHotwords() {
+  const configured = process.env.DOUBAO_HOTWORDS
+    ?.split(/[,，\n]/u)
+    .map(word => word.trim())
+    .filter(Boolean);
+  return configured?.length ? configured : DEFAULT_DOUBAO_HOTWORDS;
+}
+
+export function buildDoubaoRequestPayload(lang, options = {}) {
+  const enableSpeakerInfo = options.enableSpeakerInfo !== false;
+  const request = {
+    model_name: 'bigmodel',
+    enable_itn: true,
+    enable_punc: true,
+    enable_ddc: false,
+    result_type: 'full',
+    show_utterances: true,
+    enable_nonstream: true,
+    enable_speaker_info: enableSpeakerInfo,
+    context: JSON.stringify({
+      hotwords: getDoubaoHotwords().map(word => ({ word })),
+    }),
+  };
+  if (enableSpeakerInfo) {
+    request.ssd_version = '200';
+  }
+
   const payload = {
     user: { uid: 'electron-vtt', did: os.hostname(), platform: `${process.platform}-electron` },
     audio: { format: 'pcm', codec: 'raw', rate: 16000, bits: 16, channel: 1 },
-    request: {
-      model_name: 'bigmodel',
-      enable_itn: true,
-      enable_punc: true,
-      enable_ddc: false,
-      result_type: 'full',
-      show_utterances: true,
-      enable_nonstream: true,
-      enable_speaker_info: true,
-      ssd_version: '200',
-    },
+    request,
   };
+
+  const boostingTableId = process.env.DOUBAO_HOTWORD_ID?.trim();
+  const boostingTableName = process.env.DOUBAO_HOTWORD_NAME?.trim();
+  if (boostingTableId || boostingTableName) {
+    payload.request.corpus = boostingTableId
+      ? { boosting_table_id: boostingTableId }
+      : { boosting_table_name: boostingTableName };
+  }
 
   if (lang && lang !== 'auto') {
     payload.audio.language = lang === 'zh' ? 'zh-CN' : lang === 'en' ? 'en-US' : undefined;
   }
 
+  return payload;
+}
+
+function readAdditions(utterance) {
+  const raw = utterance?.additions;
+  if (!raw) return {};
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return typeof raw === 'object' ? raw : {};
+}
+
+export function mapDoubaoUtterance(utterance = {}) {
+  const additions = readAdditions(utterance);
+  const speaker = additions.speaker_id ?? additions.speaker ?? utterance.speaker_id ?? utterance.speaker;
+  return {
+    text: utterance.text || '',
+    definite: Boolean(utterance.definite),
+    speaker: speaker === undefined || speaker === null || speaker === '' ? null : String(speaker),
+  };
+}
+
+export function buildDoubaoASRResult(result = {}, isLast = false) {
+  const rawUtterances = Array.isArray(result.utterances) ? result.utterances : [];
+  return {
+    text: result.text || '',
+    utterances: rawUtterances.map(mapDoubaoUtterance),
+    isLast: Boolean(isLast),
+    cumulative: true,
+  };
+}
+
+function buildFullClientRequest(lang, options = {}) {
+  const payload = buildDoubaoRequestPayload(lang, options);
   const jsonBuf = Buffer.from(JSON.stringify(payload), 'utf-8');
   const compressed = zlib.gzipSync(jsonBuf);
   const header = buildHeader(MSG_FULL_CLIENT_REQUEST, FLAG_NONE, SERIAL_JSON, COMPRESS_GZIP);
@@ -110,7 +192,7 @@ function parseServerResponse(data) {
 
 const instances = new Map();
 
-function startDoubao(lang, onResult, onError) {
+function startDoubao(lang, onResult, onError, options = {}) {
   return new Promise((resolve, reject) => {
     const connectId = crypto.randomUUID();
     const ws = new WebSocket(DOUBAO_CONFIG.wsUrl, {
@@ -124,7 +206,7 @@ function startDoubao(lang, onResult, onError) {
 
     ws.on('open', () => {
       console.log('[DOUBAO] WebSocket connected');
-      ws.send(buildFullClientRequest(lang));
+      ws.send(buildFullClientRequest(lang, options));
       resolve(ws);
     });
 
@@ -145,20 +227,14 @@ function startDoubao(lang, onResult, onError) {
             const sample = rawUtterances[0];
             console.log(`[DOUBAO] utterance[0] keys: ${Object.keys(sample).join(',')}, definite: ${sample.definite}, additions: ${JSON.stringify(sample.additions || 'none')}`);
           }
-          const utterances = rawUtterances.map(u => ({
-            text: u.text || '',
-            definite: u.definite || false,
-            speaker: u.additions?.speaker_id ?? u.additions?.speaker ?? null,
-          }));
-          const speakers = utterances.filter(u => u.speaker).map(u => `"${u.text.slice(0,10)}"→spk${u.speaker}`);
+          const asrResult = buildDoubaoASRResult(result, parsed.isLast);
+          const speakers = asrResult.utterances
+            .filter(u => u.speaker)
+            .map(u => `"${u.text.slice(0, 10)}"→spk${u.speaker}`);
           if (speakers.length > 0) {
             console.log(`[DOUBAO-SSD] speakers: ${speakers.join(', ')}`);
           }
-          onResult?.({
-            text: result.text || '',
-            utterances,
-            isLast: parsed.isLast,
-          });
+          onResult?.(normalizeASRResult(asrResult));
         }
       }
     });
@@ -213,11 +289,13 @@ export async function startASR(settings, onResult, onError, sourceId = 'default'
   console.log(`[ASR] Starting engine: ${engine} (source: ${sourceId})`);
 
   const inst = { engine, chunkCount: 0 };
+  const enableSpeakerInfo = settings.enableSpeakerInfo
+    ?? !(sourceId === 'mic' || sourceId === 'system');
 
   if (engine === 'local') {
     inst.local = startLocal(settings.lang, onResult, onError);
   } else {
-    inst.ws = await startDoubao(settings.lang, onResult, onError);
+    inst.ws = await startDoubao(settings.lang, onResult, onError, { enableSpeakerInfo });
   }
 
   instances.set(sourceId, inst);

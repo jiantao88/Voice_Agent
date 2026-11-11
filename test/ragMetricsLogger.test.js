@@ -18,7 +18,7 @@ describe('RagMetricsLogger', () => {
     cleanup.push(dir);
     const logger = new RagMetricsLogger({ metricsDir: dir });
 
-    logger.recordSearch({
+    const firstEvent = logger.recordSearch({
       queryId: 'q1',
       position: 'frontend',
       resultCount: 2,
@@ -26,6 +26,7 @@ describe('RagMetricsLogger', () => {
       isStrongHit: true,
       topScore: 0.82,
       topMatchSources: ['fts', 'vec'],
+      embeddingSkipped: true,
       timings: { total: 100 },
     });
     logger.recordSearch({
@@ -51,6 +52,7 @@ describe('RagMetricsLogger', () => {
 
     const summary = logger.getTodaySummary();
 
+    expect(firstEvent.embeddingSkipped).toBe(true);
     expect(summary.searchCount).toBe(3);
     expect(summary.hitRate).toBeCloseTo(2 / 3);
     expect(summary.strongHitRate).toBeCloseTo(1 / 3);

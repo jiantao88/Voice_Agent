@@ -31,8 +31,12 @@ function latencyRow({ label, value, detail, skipped }, max) {
   const width = latencyWidth(value, max);
   const valueLabel = skipped ? '已跳过' : ms(value);
   const detailHTML = detail ? `<span class="rag-latency-detail">${detail}</span>` : '';
+  const numericValue = Number(value || 0);
+  const severity = !skipped && numericValue >= 5000
+    ? ' critical'
+    : (!skipped && numericValue >= 2000 ? ' slow' : '');
   return `
-    <div class="rag-latency-row${skipped ? ' skipped' : ''}">
+    <div class="rag-latency-row${skipped ? ' skipped' : ''}${severity}">
       <div class="rag-latency-label">${label}${detailHTML}</div>
       <div class="rag-latency-track"><div class="rag-latency-fill" style="width:${skipped ? 0 : width}%"></div></div>
       <strong class="rag-latency-value">${valueLabel}</strong>
@@ -45,12 +49,27 @@ function buildLatencyWaterfallHTML(trace = {}) {
   const metrics = trace.knowledgeMetrics || {};
   const knowledgeTimings = metrics.timings || {};
   const llm = trace.llmMetrics || {};
+  const webSearchSkipDetail = trace.webSearchSkipReason === 'disabled'
+    ? '已关闭，模型直接回答'
+    : (trace.webSearchSkipped ? '强命中跳过' : '');
+  const cursorRows = llm.provider === 'cursor-cloud-agent'
+    ? [
+      ...(Number(llm.queueWait) > 0
+        ? [{ label: 'Cursor 请求排队', value: llm.queueWait }]
+        : []),
+      { label: 'Cursor 创建 Run', value: llm.runCreate },
+      { label: 'Cursor 等待响应流', value: llm.streamConnect },
+      { label: '响应流建立后首字', value: llm.modelWait },
+    ]
+    : [];
   const rows = [
     { label: '问题提取', value: timings.questionExtraction },
     {
       label: 'Embedding',
       value: knowledgeTimings.embedding,
-      detail: metrics.embeddingCacheHit ? '缓存命中' : '实时生成',
+      detail: metrics.embeddingSkipped
+        ? '无文档向量，已跳过'
+        : (metrics.embeddingCacheHit ? '缓存命中' : '实时生成'),
     },
     { label: 'FTS5', value: knowledgeTimings.fts },
     { label: '向量检索', value: knowledgeTimings.vector },
@@ -59,9 +78,10 @@ function buildLatencyWaterfallHTML(trace = {}) {
       label: 'Web 搜索',
       value: timings.webSearch,
       skipped: trace.webSearchSkipped,
-      detail: trace.webSearchSkipped ? '强命中跳过' : '',
+      detail: webSearchSkipDetail,
     },
     { label: 'RAG 总计', value: timings.total },
+    ...cursorRows,
     { label: 'LLM 首 token', value: llm.firstToken },
     { label: 'LLM 总耗时', value: llm.total, detail: llm.model || '' },
   ].filter(row => row.skipped || Number.isFinite(Number(row.value)));
@@ -85,8 +105,12 @@ export function buildRAGMetricsSummaryHTML(trace = {}) {
 
   const topScore = metrics?.topScore ? pct(metrics.topScore) : '0%';
   const sourceLabel = labelMatchSources(metrics?.topMatchSources || []);
-  const cacheLabel = metrics?.embeddingCacheHit ? '命中' : '未命中';
-  const webLabel = trace.webSearchSkipped ? '强命中跳过' : ms(trace.timings?.webSearch);
+  const cacheLabel = metrics?.embeddingSkipped
+    ? '无文档向量，已跳过'
+    : (metrics?.embeddingCacheHit ? '命中' : '未命中');
+  const webLabel = trace.webSearchSkipReason === 'disabled'
+    ? '已关闭'
+    : (trace.webSearchSkipped ? '强命中跳过' : ms(trace.timings?.webSearch));
 
   return `
     <div class="rag-metrics-card">
@@ -120,11 +144,86 @@ export function buildRAGMetricsSummaryHTML(trace = {}) {
 export function createAIChat({ elements, electronAPI, getSelectedText, getCurrentMode, getActivePosition, addToHistory }) {
   const { aiQuestion, aiResponse, aiCitations, triggerAIBtn, interviewerResponse, jdInput,
     recommendQuestionsBtn, evaluateAnswerBtn, ragDebugPanel, ragDebugToggle, ragDebugContent,
-    agentPanel, agentSteps, agentContent, pdfStatus } = elements;
+    answerEvidence, answerEvidenceLabel, agentPanel, agentSteps, agentContent, pdfStatus } = elements;
 
   let isAIProcessing = false;
   let aiStreamText = '';
   let agentKnowledgeText = {};
+  let activeResponseTarget = aiResponse;
+  let processingStartedAt = 0;
+  let loadingStage = '正在检索知识并等待 AI 响应';
+  let loadingTimer = null;
+
+  function updateLoadingMessage() {
+    if (!isAIProcessing || !activeResponseTarget) return;
+    const elapsedSeconds = Math.max(0, (Date.now() - processingStartedAt) / 1000);
+    activeResponseTarget.dataset.loadingMessage = `${loadingStage}（已等待 ${elapsedSeconds.toFixed(1)}s）`;
+  }
+
+  function setLoadingStage(message) {
+    loadingStage = message || '正在检索知识并等待 AI 响应';
+    updateLoadingMessage();
+  }
+
+  function clearEmptyState(target) {
+    const empty = target.querySelector('.empty-state, .placeholder-text');
+    if (empty) target.innerHTML = '';
+  }
+
+  function appendInlineError(target, message) {
+    const error = document.createElement('div');
+    error.className = 'inline-error';
+    error.textContent = `错误：${message || '请求失败，请稍后重试'}`;
+    target.appendChild(error);
+  }
+
+  function beginAIProcessing(target) {
+    isAIProcessing = true;
+    activeResponseTarget = target;
+    triggerAIBtn.disabled = true;
+    recommendQuestionsBtn.disabled = true;
+    evaluateAnswerBtn.disabled = true;
+    target.innerHTML = '';
+    target.classList.add('loading');
+    target.setAttribute('aria-busy', 'true');
+    processingStartedAt = Date.now();
+    setLoadingStage('正在准备 AI 请求');
+    clearInterval(loadingTimer);
+    loadingTimer = setInterval(updateLoadingMessage, 250);
+    aiStreamText = '';
+  }
+
+  function resetAIProcessing() {
+    isAIProcessing = false;
+    triggerAIBtn.disabled = false;
+    recommendQuestionsBtn.disabled = false;
+    evaluateAnswerBtn.disabled = false;
+    aiResponse.classList.remove('loading');
+    interviewerResponse.classList.remove('loading');
+    aiResponse.setAttribute('aria-busy', 'false');
+    interviewerResponse.setAttribute('aria-busy', 'false');
+    clearInterval(loadingTimer);
+    loadingTimer = null;
+    delete aiResponse.dataset.loadingMessage;
+    delete interviewerResponse.dataset.loadingMessage;
+  }
+
+  async function invokeAICompletion(target, ...args) {
+    try {
+      const result = await electronAPI.aiCompletion(...args);
+      if (result?.success === false) {
+        clearEmptyState(target);
+        appendInlineError(target, result.error);
+        console.error('[AI] Completion failed:', result.error);
+      }
+    } catch (error) {
+      clearEmptyState(target);
+      appendInlineError(target, error.message);
+      console.error('[AI] Completion IPC failed:', error);
+    } finally {
+      resetAIProcessing();
+    }
+  }
 
   triggerAIBtn.addEventListener('click', () => {
     const text = getSelectedText();
@@ -133,12 +232,14 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
 
   recommendQuestionsBtn.addEventListener('click', async () => {
     if (isAIProcessing) return;
-    isAIProcessing = true;
-    interviewerResponse.innerHTML = '';
-    interviewerResponse.classList.add('loading');
-    aiStreamText = '';
+    beginAIProcessing(interviewerResponse);
     const resume = getSelectedText() || '';
-    await electronAPI.aiCompletion(jdInput.value || '通用技术面试', 'interviewer-recommend', resume);
+    await invokeAICompletion(
+      interviewerResponse,
+      jdInput.value || '通用技术面试',
+      'interviewer-recommend',
+      resume,
+    );
   });
 
   evaluateAnswerBtn.addEventListener('click', () => {
@@ -148,50 +249,69 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
 
   async function requestAICompletion(text) {
     if (isAIProcessing) return;
-    isAIProcessing = true;
-    triggerAIBtn.disabled = true;
-    aiResponse.innerHTML = '';
-    aiResponse.classList.add('loading');
+    const target = getCurrentMode() === 'candidate' ? aiResponse : interviewerResponse;
+    beginAIProcessing(target);
     aiQuestion.classList.remove('visible');
     aiCitations.innerHTML = '';
-    aiStreamText = '';
+    answerEvidence?.classList.add('hidden');
+    answerEvidence?.removeAttribute('open');
+    if (answerEvidenceLabel) answerEvidenceLabel.textContent = '回答依据';
     ragDebugPanel.classList.add('hidden');
     ragDebugContent.innerHTML = '';
+    ragDebugContent.classList.add('hidden');
+    ragDebugToggle.setAttribute('aria-expanded', 'false');
+    ragDebugToggle.querySelector('.debug-arrow')?.classList.remove('open');
 
     const mode = getCurrentMode() === 'candidate' ? 'copilot' : 'interviewer-evaluate';
     const background = getCurrentMode() === 'interviewer' ? jdInput.value : '';
     const position = getActivePosition();
-    await electronAPI.aiCompletion(text, mode, background, position);
+    await invokeAICompletion(target, text, mode, background, position);
   }
 
   // --- IPC listeners ---
   electronAPI.onAIStream((chunk) => {
-    aiResponse.classList.remove('loading');
-    const target = getCurrentMode() === 'candidate' ? aiResponse : interviewerResponse;
-    if (target.querySelector('.placeholder-text')) target.innerHTML = '';
     aiStreamText += chunk;
-    target.innerHTML = marked.parse(aiStreamText);
-    target.scrollTop = target.scrollHeight;
+    setLoadingStage('正在组织口语回答');
   });
 
   electronAPI.onAIQuestion((question) => {
-    aiQuestion.textContent = `识别到的问题: ${question}`;
+    aiQuestion.textContent = question;
     aiQuestion.classList.add('visible');
   });
 
-  electronAPI.onAIStreamEnd((data) => {
-    isAIProcessing = false;
-    triggerAIBtn.disabled = false;
-    aiResponse.classList.remove('loading');
+  electronAPI.onAIProgress((progress) => {
+    if (!isAIProcessing) return;
+    const ragTiming = Number.isFinite(Number(progress?.ragMs))
+      ? `（RAG ${Math.round(progress.ragMs)}ms）`
+      : '';
+    setLoadingStage(`${progress?.message || '正在处理'}${ragTiming}`);
+  });
+
+  electronAPI.onAIStreamEnd((data = {}) => {
+    const target = activeResponseTarget;
+    target.classList.remove('loading');
+    clearEmptyState(target);
+    if (aiStreamText.trim()) {
+      target.innerHTML = marked.parse(aiStreamText);
+      target.scrollTop = 0;
+    }
+    resetAIProcessing();
 
     if (data.citations && data.citations.length > 0) renderCitations(data.citations);
 
-    if (data.error) {
-      const target = getCurrentMode() === 'candidate' ? aiResponse : interviewerResponse;
-      target.innerHTML += `<br><span style="color:#e55">错误: ${data.error}</span>`;
+    if (target === aiResponse && (data.citations?.length > 0 || ragDebugContent.innerHTML.trim())) {
+      answerEvidence?.classList.remove('hidden');
+      if (answerEvidenceLabel) {
+        const citationCount = data.citations?.length || 0;
+        answerEvidenceLabel.textContent = citationCount > 0 ? `回答依据 · ${citationCount} 条` : '回答依据';
+      }
     }
 
-    const responseText = (getCurrentMode() === 'candidate' ? aiResponse : interviewerResponse).innerText;
+    if (data.error) {
+      appendInlineError(target, data.error);
+    }
+
+    const responseText = target.innerText;
     if (responseText && !responseText.includes('显示在这里')) {
       addToHistory(aiQuestion.textContent || getSelectedText().substring(0, 50), responseText);
     }
@@ -200,11 +320,15 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
   electronAPI.onRAGDebug((trace) => {
     ragDebugPanel.classList.remove('hidden');
     renderRAGDebug(trace);
+    ragDebugContent.classList.add('hidden');
+    ragDebugToggle.setAttribute('aria-expanded', 'false');
+    ragDebugToggle.querySelector('.debug-arrow')?.classList.remove('open');
   });
 
   ragDebugToggle.addEventListener('click', () => {
-    ragDebugContent.classList.toggle('hidden');
-    ragDebugToggle.querySelector('.debug-arrow').classList.toggle('open');
+    const isOpen = ragDebugContent.classList.toggle('hidden') === false;
+    ragDebugToggle.setAttribute('aria-expanded', String(isOpen));
+    ragDebugToggle.querySelector('.debug-arrow').classList.toggle('open', isOpen);
   });
 
   // --- PDF Agent stream ---
@@ -221,7 +345,7 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
       setTimeout(() => { pdfStatus.textContent = ''; }, 5000);
     }
     if (type === 'error') {
-      agentContent.innerHTML += `<div style="color:#e55;padding:8px">错误: ${data.message}</div>`;
+      appendInlineError(agentContent, data.message);
       pdfStatus.textContent = '';
     }
   });

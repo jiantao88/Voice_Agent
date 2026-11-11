@@ -191,11 +191,15 @@ class LocalVectorStore {
       const embeddingStart = Date.now();
       let embeddingResult = { embedding: null, cacheHit: false };
       let embeddingError = null;
-      try {
-        embeddingResult = await this.#ensureEmbeddingCache().getOrCreate(query, () => generateEmbedding(query));
-      } catch (error) {
-        embeddingError = error;
-        console.warn('[PDF] Embedding unavailable, falling back to FTS5:', error.message);
+      const searchableVectorDocs = docs.filter(doc => isValidEmbedding(doc.embedding));
+      const embeddingSkipped = searchableVectorDocs.length === 0;
+      if (!embeddingSkipped) {
+        try {
+          embeddingResult = await this.#ensureEmbeddingCache().getOrCreate(query, () => generateEmbedding(query));
+        } catch (error) {
+          embeddingError = error;
+          console.warn('[PDF] Embedding unavailable, falling back to FTS5:', error.message);
+        }
       }
       const queryEmbedding = embeddingResult.embedding;
       const embeddingLatencyMs = Date.now() - embeddingStart;
@@ -214,6 +218,7 @@ class LocalVectorStore {
         ? {
             ...hybridSearch.metrics,
             embeddingCacheHit: embeddingResult.cacheHit,
+            embeddingSkipped,
             embeddingFailed: Boolean(embeddingError),
             embeddingError: embeddingError?.code || embeddingError?.message || '',
             timings: {
@@ -244,15 +249,18 @@ class LocalVectorStore {
         return [];
       }
 
-      const scored = docs.map(doc => {
-        let score = cosineSimilarity(queryEmbedding, doc.embedding);
-        if (activePosition && doc.position === activePosition) {
-          score *= 1.3;
-        } else if (doc.position === 'common') {
-          score *= 1.15;
-        }
-        return { ...doc, score };
-      });
+      const scored = searchableVectorDocs
+        .filter(doc => doc.embedding.length === queryEmbedding.length)
+        .map(doc => {
+          let score = cosineSimilarity(queryEmbedding, doc.embedding);
+          if (activePosition && doc.position === activePosition) {
+            score *= 1.3;
+          } else if (doc.position === 'common') {
+            score *= 1.15;
+          }
+          return { ...doc, score };
+        })
+        .filter(doc => Number.isFinite(doc.score) && doc.score > 0);
 
       scored.sort((a, b) => b.score - a.score);
 
@@ -270,6 +278,7 @@ class LocalVectorStore {
         topFilename: top?.filename || '',
         topDomain: top?.domain || '',
         embeddingCacheHit: embeddingResult.cacheHit,
+        embeddingSkipped,
         embeddingFailed: Boolean(embeddingError),
         embeddingError: embeddingError?.code || embeddingError?.message || '',
         timings: { embedding: embeddingLatencyMs, vector: 0, fts: 0, merge: 0, total: embeddingLatencyMs },

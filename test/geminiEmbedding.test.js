@@ -35,4 +35,32 @@ describe('generateEmbedding', () => {
       }),
     );
   });
+
+  it('requires a dedicated embedding endpoint in Cursor mode', async () => {
+    process.env.LLM_PROVIDER = 'cursor';
+    process.env.CURSOR_API_KEY = 'cursor-test-key';
+    delete process.env.EMBEDDING_BASE_URL;
+    delete process.env.EMBEDDING_API_KEY;
+
+    const { generateEmbedding } = await import('../src/lib/gemini.js');
+
+    await expect(generateEmbedding('React Hooks')).rejects.toThrow(
+      'Cursor API 不提供 Embedding',
+    );
+  });
+
+  it('can reuse the compatible provider config for direct chat without making an embedding call', async () => {
+    process.env.LLM_PROVIDER = 'direct';
+    process.env.EMBEDDING_BASE_URL = 'https://aihubmix.com/v1';
+    process.env.EMBEDDING_API_KEY = 'shared-compatible-key';
+    process.env.DIRECT_LLM_MODEL = 'gemini-3.6-flash';
+
+    const { getConfiguredChatModel, getOpenAICompatibleConfig } = await import('../src/lib/gemini.js');
+
+    expect(getOpenAICompatibleConfig()).toEqual({
+      apiKey: 'shared-compatible-key',
+      baseURL: 'https://aihubmix.com/v1',
+    });
+    expect(getConfiguredChatModel()).toBe('gemini-3.6-flash');
+  });
 });

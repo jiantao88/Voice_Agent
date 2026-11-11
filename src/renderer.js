@@ -6,6 +6,7 @@ import { createAIChat } from './renderer/aiChat.js';
 import { createKnowledgeBase } from './renderer/knowledgeBase.js';
 import { createSettings } from './renderer/settings.js';
 import { createInterviewReviews } from './renderer/interviewReviews.js';
+import { shouldAutoAnswerSegment } from './renderer/autoAnswer.js';
 
 marked.setOptions({ breaks: true, gfm: true });
 
@@ -25,6 +26,7 @@ const elements = {
   jdInput: $('jdInput'), recommendQuestionsBtn: $('recommendQuestionsBtn'),
   evaluateAnswerBtn: $('evaluateAnswerBtn'), interviewerResponse: $('interviewerResponse'),
   historyList: $('historyList'), clearHistoryBtn: $('clearHistoryBtn'),
+  supportSection: $('supportSection'), supportToggle: $('supportToggle'),
   manageKBBtn: $('manageKBBtn'), kbFullpage: $('kbFullpage'), kbBackBtn: $('kbBackBtn'),
   kbGroupList: $('kbGroupList'), kbAddGroupBtn: $('kbAddGroupBtn'), kbFileList: $('kbFileList'),
   kbSearchInput: $('kbSearchInput'), kbChunkList: $('kbChunkList'), kbChunkCount: $('kbChunkCount'),
@@ -46,12 +48,15 @@ const elements = {
   modelProgressFill: $('modelProgressFill'), modelProgressText: $('modelProgressText'),
   ragDebugPanel: $('ragDebugPanel'), ragDebugToggle: $('ragDebugToggle'),
   ragDebugContent: $('ragDebugContent'),
+  answerEvidence: $('answerEvidence'), answerEvidenceLabel: $('answerEvidenceLabel'),
   systemAudioToggle: $('systemAudioToggle'),
   agentPanel: $('agentPanel'), agentSteps: $('agentSteps'), agentContent: $('agentContent'),
   positionSelect: $('positionSelect'),
   reviewSessionList: $('reviewSessionList'), reviewRefreshBtn: $('reviewRefreshBtn'),
   reviewDetailPanel: $('reviewDetailPanel'), reviewDetailTitle: $('reviewDetailTitle'),
   reviewDetailContent: $('reviewDetailContent'), reviewDetailClose: $('reviewDetailClose'),
+  supportHistoryTab: $('supportHistoryTab'), supportReviewTab: $('supportReviewTab'),
+  supportHistoryPanel: $('supportHistoryPanel'), supportReviewPanel: $('supportReviewPanel'),
 };
 
 const electronAPI = window.electronAPI;
@@ -67,6 +72,9 @@ const segmentManager = createSegmentManager({
     electronAPI.recordInterviewSegment(segment).catch(err => {
       console.warn('[InterviewReview] Failed to record segment:', err);
     });
+    if (shouldAutoAnswerSegment(segment, settings.getCurrentMode())) {
+      aiChat.requestAICompletion(segment.text);
+    }
   },
 });
 
@@ -90,6 +98,43 @@ const interviewReviews = createInterviewReviews({
   electronAPI,
 });
 
+function initSupportTabs() {
+  const { supportSection, supportToggle } = elements;
+  const tabs = [
+    { id: 'history', tab: elements.supportHistoryTab, panel: elements.supportHistoryPanel },
+    { id: 'review', tab: elements.supportReviewTab, panel: elements.supportReviewPanel },
+  ].filter(item => item.tab && item.panel);
+
+  function selectTab(id) {
+    for (const item of tabs) {
+      const selected = item.id === id;
+      item.tab.classList.toggle('active', selected);
+      item.tab.setAttribute('aria-selected', String(selected));
+      item.panel.classList.toggle('hidden', !selected);
+    }
+    if (id === 'review') interviewReviews.refreshReviewSessions();
+  }
+
+  for (const item of tabs) {
+    item.tab.addEventListener('click', () => selectTab(item.id));
+    item.tab.addEventListener('keydown', (event) => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      event.preventDefault();
+      const currentIndex = tabs.findIndex(tab => tab.id === item.id);
+      const offset = event.key === 'ArrowRight' ? 1 : -1;
+      const next = tabs[(currentIndex + offset + tabs.length) % tabs.length];
+      next.tab.focus();
+      selectTab(next.id);
+    });
+  }
+
+  supportToggle?.addEventListener('click', () => {
+    const expanded = supportSection.classList.toggle('collapsed') === false;
+    supportToggle.setAttribute('aria-expanded', String(expanded));
+    supportToggle.textContent = expanded ? '收起' : '查看';
+  });
+}
+
 createAudioRecorder({
   elements,
   segmentManager,
@@ -102,6 +147,11 @@ createAudioRecorder({
 // --- IPC: 流式识别结果 ---
 electronAPI.onStreamResult((data) => {
   const sourceId = data.sourceId || 'default';
+  if (data.cumulative && Array.isArray(data.utterances) && data.utterances.length > 0) {
+    segmentManager.applyCumulativeUtterances(data.utterances, sourceId);
+    return;
+  }
+
   let fullText = '';
   let speakerId = null;
   if (data.utterances && data.utterances.length > 0) {
@@ -140,6 +190,7 @@ document.addEventListener('keydown', (e) => {
 elements.clearTranscriptBtn.addEventListener('click', () => segmentManager.clear());
 
 // --- 启动 ---
+initSupportTabs();
 settings.loadSettings();
 settings.renderHistory();
 settings.refreshPDFList();

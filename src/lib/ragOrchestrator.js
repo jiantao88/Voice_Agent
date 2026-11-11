@@ -1,6 +1,5 @@
 import { extractQuestion, generateSearchQuery } from './questionExtractor.js';
 import { pineconeService } from './pineconeService.js';
-import { webSearchAgent } from './webSearch.js';
 import { RagMetricsLogger } from './ragMetricsLogger.js';
 import { app } from 'electron';
 import path from 'node:path';
@@ -10,7 +9,7 @@ class RAGOrchestrator {
   #metricsLogger = null;
 
   async processTranscript(transcript, background, options = {}) {
-    const { position, contextHint, debug } = options;
+    const { position, contextHint, debug, onQuestion } = options;
     const debugTrace = debug ? { timings: {} } : null;
     const totalStart = Date.now();
     const queryId = crypto.randomUUID();
@@ -18,6 +17,7 @@ class RAGOrchestrator {
     try {
       const qStart = Date.now();
       const extractedQuestion = extractQuestion(transcript);
+      onQuestion?.(extractedQuestion?.question || transcript);
       if (debugTrace) {
         debugTrace.timings.questionExtraction = Date.now() - qStart;
         debugTrace.extractedQuestion = extractedQuestion
@@ -43,15 +43,8 @@ class RAGOrchestrator {
       const pdfResults = await pineconeService.searchSimilarContent(enhancedQuery, 5, { position }).catch(() => []);
       const searchMetrics = pineconeService.getLastSearchMetrics();
       const pdfLatencyMs = Date.now() - pdfStart;
-      const skipWebSearch = Boolean(searchMetrics?.isStrongHit);
-
-      let webSearchResponse = { results: [] };
-      let webLatencyMs = 0;
-      if (!skipWebSearch) {
-        const webStart = Date.now();
-        webSearchResponse = await webSearchAgent.searchWeb(searchQuery, 3).catch(() => ({ results: [] }));
-        webLatencyMs = Date.now() - webStart;
-      }
+      const webSearchResponse = { results: [] };
+      const webLatencyMs = 0;
 
       const metricsEvent = searchMetrics
         ? this.#getMetricsLogger().recordSearch({
@@ -64,8 +57,8 @@ class RAGOrchestrator {
       if (debugTrace) {
         debugTrace.timings.pdfSearch = pdfLatencyMs;
         debugTrace.timings.webSearch = webLatencyMs;
-        debugTrace.webSearchSkipped = skipWebSearch;
-        debugTrace.webSearchSkipReason = skipWebSearch ? 'strong_kb_hit' : '';
+        debugTrace.webSearchSkipped = true;
+        debugTrace.webSearchSkipReason = 'disabled';
         debugTrace.knowledgeMetrics = metricsEvent;
         debugTrace.knowledgeMetricsSummary = todaySummary;
         debugTrace.pdfResults = pdfResults.map(r => ({

@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onAIStream: (callback) => ipcRenderer.on('ai-stream', (_event, value) => callback(value)),
   onAIStreamEnd: (callback) => ipcRenderer.on('ai-stream-end', (_event, value) => callback(value)),
   onAIQuestion: (callback) => ipcRenderer.on('ai-question', (_event, value) => callback(value)),
+  onAIProgress: (callback) => ipcRenderer.on('ai-progress', (_event, value) => callback(value)),
 
   // 面试复盘 MVP
   startInterviewSession: (payload) => ipcRenderer.invoke('start-interview-session', payload),

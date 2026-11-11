@@ -9,7 +9,6 @@ dotenvConfig({ path: path.join(app.getAppPath(), '.env') });
 
 const loopbackFeatures = [
   'MacLoopbackAudioForScreenShare',
-  'MacSckSystemAudioLoopbackOverride',
   'MacCatapSystemAudioLoopbackCapture',
   'PulseaudioLoopbackForScreenShare',
 ];

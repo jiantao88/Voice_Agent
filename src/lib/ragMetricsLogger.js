@@ -41,6 +41,8 @@ export class RagMetricsLogger {
       topFilename: event.topFilename || '',
       topDomain: event.topDomain || '',
       embeddingCacheHit: Boolean(event.embeddingCacheHit),
+      embeddingSkipped: Boolean(event.embeddingSkipped),
+      embeddingFailed: Boolean(event.embeddingFailed),
       timings: event.timings || {},
     };
     fs.appendFileSync(this.#eventsPath(), `${JSON.stringify(normalized)}\n`);
