@@ -1,6 +1,14 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  openFloating: () => ipcRenderer.invoke('open-floating'),
+  getWorkspaceState: () => ipcRenderer.invoke('get-workspace-state'),
+  pinFloating: pinned => ipcRenderer.invoke('pin-floating', pinned),
+  restoreWorkspace: () => ipcRenderer.invoke('restore-workspace'),
+  publishWorkspace: state => ipcRenderer.send('workspace-state', state),
+  workspaceAction: action => ipcRenderer.send('workspace-action', action),
+  onWorkspaceState: callback => ipcRenderer.on('workspace-state', (_event, state) => callback(state)),
+  onWorkspaceAction: callback => ipcRenderer.on('workspace-action', (_event, action) => callback(action)),
   // 一次性识别（Whisper / 本地）
   sendAudio: (audioData, settings) => ipcRenderer.invoke('transcribe-audio', audioData, settings),
 
@@ -16,7 +24,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   disableLoopbackAudio: () => ipcRenderer.invoke('disable-loopback-audio'),
 
   // AI 面试助手
-  aiCompletion: (text, mode, background, position) => ipcRenderer.invoke('ai-completion', { text, mode, background, position }),
+  aiCompletion: (text, mode, background, position, scene) => ipcRenderer.invoke('ai-completion', { text, mode, background, position, scene }),
   setActivePosition: (position) => ipcRenderer.invoke('set-active-position', { position }),
   onAIStream: (callback) => ipcRenderer.on('ai-stream', (_event, value) => callback(value)),
   onAIStreamEnd: (callback) => ipcRenderer.on('ai-stream-end', (_event, value) => callback(value)),

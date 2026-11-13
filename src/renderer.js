@@ -1,4 +1,6 @@
 import './index.css';
+import './styles/workspace.css';
+import { initWorkspace } from './renderer/workspace.js';
 import { marked } from 'marked';
 import { createSegmentManager } from './renderer/segmentManager.js';
 import { createAudioRecorder } from './renderer/audioRecorder.js';
@@ -14,18 +16,21 @@ marked.setOptions({ breaks: true, gfm: true });
 const $ = (id) => document.getElementById(id);
 const elements = {
   recordBtn: $('recordBtn'), recordLabel: $('recordLabel'), recordIcon: $('recordIcon'),
+  backLatestBtn: $('backLatestBtn'),
   statusText: $('statusText'), transcriptArea: $('transcriptArea'),
   settingsBtn: $('settingsBtn'), settingsPanel: $('settingsPanel'),
   langSelect: $('langSelect'), audioDeviceSelect: $('audioDeviceSelect'),
   clearTranscriptBtn: $('clearTranscriptBtn'),
   modeCandidateBtn: $('modeCandidateBtn'), modeInterviewerBtn: $('modeInterviewerBtn'),
   candidatePanel: $('candidatePanel'), interviewerPanel: $('interviewerPanel'),
+  acceptAnswerBtn: $('acceptAnswerBtn'), sceneSelect: $('sceneSelect'),
   aiQuestion: $('aiQuestion'), aiResponse: $('aiResponse'), aiCitations: $('aiCitations'),
   triggerAIBtn: $('triggerAIBtn'),
   uploadPDFBtn: $('uploadPDFBtn'), pdfList: $('pdfList'), pdfStatus: $('pdfStatus'),
   jdInput: $('jdInput'), recommendQuestionsBtn: $('recommendQuestionsBtn'),
   evaluateAnswerBtn: $('evaluateAnswerBtn'), interviewerResponse: $('interviewerResponse'),
   historyList: $('historyList'), clearHistoryBtn: $('clearHistoryBtn'),
+  historyQuestion: $('historyQuestion'), historyAnswer: $('historyAnswer'), historyMeta: $('historyMeta'),
   supportSection: $('supportSection'), supportToggle: $('supportToggle'),
   manageKBBtn: $('manageKBBtn'), kbFullpage: $('kbFullpage'), kbBackBtn: $('kbBackBtn'),
   kbGroupList: $('kbGroupList'), kbAddGroupBtn: $('kbAddGroupBtn'), kbFileList: $('kbFileList'),
@@ -72,7 +77,7 @@ const segmentManager = createSegmentManager({
     electronAPI.recordInterviewSegment(segment).catch(err => {
       console.warn('[InterviewReview] Failed to record segment:', err);
     });
-    if (shouldAutoAnswerSegment(segment, settings.getCurrentMode())) {
+    if ($('autoAnswerToggle').checked && recorder.isRecording && !recorder.isPaused && shouldAutoAnswerSegment(segment, settings.getCurrentMode())) {
       aiChat.requestAICompletion(segment.text);
     }
   },
@@ -135,7 +140,7 @@ function initSupportTabs() {
   });
 }
 
-createAudioRecorder({
+const recorder = createAudioRecorder({
   elements,
   segmentManager,
   electronAPI,
@@ -174,7 +179,7 @@ electronAPI.onStreamError((data) => {
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (kb.isOpen()) { kb.closeDrawer(); return; }
-    if (kb.isFullpageOpen()) { kb.closeFullpage(); return; }
+    if (kb.isFullpageOpen()) { elements.kbBackBtn.click(); return; }
   }
   if (e.ctrlKey && e.key === 'Enter') {
     e.preventDefault();
@@ -196,3 +201,5 @@ settings.renderHistory();
 settings.refreshPDFList();
 interviewReviews.refreshReviewSessions();
 segmentManager.render();
+
+initWorkspace({ elements, electronAPI, recorder, aiChat });

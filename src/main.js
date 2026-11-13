@@ -24,6 +24,36 @@ if (started) {
 }
 
 let mainWindow = null;
+let floatingWindow = null;
+let latestWorkspaceState = {};
+
+function openFloatingWindow() {
+  if (floatingWindow && !floatingWindow.isDestroyed()) { floatingWindow.show(); return; }
+  floatingWindow = new BrowserWindow({
+    width: 420, height: 660, minWidth: 360, minHeight: 480,
+    title: '语音助手 · 悬浮模式', titleBarStyle: 'hiddenInset',
+    backgroundColor: '#f7f5f1', alwaysOnTop: false,
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
+  });
+  if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
+    floatingWindow.loadURL(`${MAIN_WINDOW_VITE_DEV_SERVER_URL}?floating=1`);
+  } else {
+    floatingWindow.loadFile(path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`), { query: { floating: '1' } });
+  }
+  floatingWindow.on('closed', () => { floatingWindow = null; mainWindow?.show(); });
+}
+
+ipcMain.on('workspace-state', (event, state) => {
+  if (event.sender !== mainWindow?.webContents) return;
+  latestWorkspaceState = state;
+  floatingWindow?.webContents.send('workspace-state', state);
+});
+ipcMain.on('workspace-action', (event, action) => {
+  if (event.sender !== floatingWindow?.webContents) return;
+  if (['record', 'pause', 'auto', 'generate', 'materials'].includes(action)) {
+    mainWindow?.webContents.send('workspace-action', action);
+  }
+});
 
 function send(channel, ...args) {
   mainWindow?.webContents.send(channel, ...args);
@@ -31,16 +61,18 @@ function send(channel, ...args) {
 
 const createWindow = () => {
   mainWindow = new BrowserWindow({
-    width: 900,
-    height: 750,
-    minWidth: 600,
-    minHeight: 500,
+    width: 1440,
+    height: 900,
+    minWidth: 960,
+    minHeight: 640,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
     },
     titleBarStyle: 'hiddenInset',
-    backgroundColor: '#0f0f0f',
+    backgroundColor: '#f7f5f1',
   });
+
+  mainWindow.on('closed', () => { mainWindow = null; floatingWindow?.close(); latestWorkspaceState = {}; });
 
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
@@ -68,6 +100,10 @@ import { persistReviewKnowledge } from './lib/reviewKnowledgeService.js';
 // ============================================================
 
 const routes = {
+  'open-floating': async () => { openFloatingWindow(); return { success: true }; },
+  'get-workspace-state': async () => latestWorkspaceState,
+  'pin-floating': async (_ctx, pinned) => { floatingWindow?.setAlwaysOnTop(Boolean(pinned)); return { success: true }; },
+  'restore-workspace': async () => { mainWindow?.show(); mainWindow?.focus(); return { success: true }; },
   // --- 系统音频捕获 ---
   'enable-loopback-audio': async () => {
     const micStatus = systemPreferences.getMediaAccessStatus('microphone');
@@ -128,8 +164,8 @@ const routes = {
   },
 
   // --- AI 面试 ---
-  'ai-completion': async (_ctx, { text, mode, background, position }) => {
-    await interviewEngine.process(text, mode, background, send, { position });
+  'ai-completion': async (_ctx, { text, mode, background, position, scene }) => {
+    await interviewEngine.process(text, mode, background, send, { position, scene });
     return { success: true };
   },
 

@@ -13,6 +13,7 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
   const { recordBtn, recordLabel, statusText, langSelect, asrEngineSelect, audioDeviceSelect, systemAudioToggle } = elements;
 
   let isRecording = false;
+  let isPaused = false;
   let mediaStream = null;
   let systemAudioStream = null;
   let micAudioContext = null;
@@ -49,9 +50,7 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
     statusLevelTimer = setInterval(() => {
       const micLevel = audioLevels.mic ?? audioLevels.default ?? 0;
       const systemLevel = audioLevels.system ?? 0;
-      const micText = micLevel.toFixed(3);
-      const systemText = systemLevel.toFixed(3);
-      statusText.textContent = `${label} · 麦克风 ${micText} · 系统 ${systemText}`;
+      statusText.textContent = isPaused ? '已暂停采集，已有回答仍可查看。' : `${dualStream ? '正在聆听 · 系统音频 + 麦克风' : captureSystemAudio ? '系统音频不可用，当前仅采集麦克风' : '正在聆听 · 麦克风'}${Math.max(micLevel, systemLevel) < SILENCE_THRESHOLD ? ' · 暂未检测到声音' : ''}`;
     }, 500);
   }
 
@@ -64,6 +63,7 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
   function createAudioHandler(sourceId, nativeSampleRate) {
     let handlerCallCount = 0;
     return (e) => {
+      if (isPaused || isStopping) return;
       const raw = e.inputBuffer.getChannelData(0);
       const float32 = resampleForASR(raw, nativeSampleRate, ASR_SAMPLE_RATE);
 
@@ -234,8 +234,13 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
 
       isRecording = true;
       recordBtn.classList.add('recording');
-      recordLabel.textContent = '停止录音';
+      recordLabel.textContent = '结束会话';
     } catch (err) {
+      await stopStreaming().catch(() => null);
+      clearAllSilence();
+      mediaStream?.getTracks().forEach(track => track.stop());
+      systemAudioStream?.getTracks().forEach(track => track.stop());
+      mediaStream = null; systemAudioStream = null;
       statusText.textContent = `音频访问失败: ${err.message}`;
       if (reviewSessionActive) {
         await electronAPI.endInterviewSession({ addToKnowledgeBase: false }).catch(() => null);
@@ -249,6 +254,7 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
 
   async function stop() {
     isStopping = true;
+    isPaused = false;
     recordBtn.disabled = true;
     let reviewStatusText = '';
     try {
@@ -279,14 +285,21 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
           reviewStatusText = `复盘失败：${result.error || '未知错误'}`;
         }
       }
+    } catch (err) {
+      reviewStatusText = `会话已停止，保存复盘失败：${err.message}`;
     } finally {
+      clearAllSilence();
+      mediaStream?.getTracks().forEach(track => track.stop());
+      systemAudioStream?.getTracks().forEach(track => track.stop());
+      mediaStream = null; systemAudioStream = null;
+      reviewSessionActive = false;
       isStopping = false;
       recordBtn.disabled = false;
     }
     isRecording = false;
     dualStream = false;
     recordBtn.classList.remove('recording');
-    recordLabel.textContent = '开始录音';
+    recordLabel.textContent = '开始会话';
     statusText.textContent = reviewStatusText;
   }
 
@@ -408,7 +421,19 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
     }
   }
 
+  async function togglePause() {
+    if (!isRecording || isStarting || isStopping) return;
+    isPaused = !isPaused;
+    for (const stream of [mediaStream, systemAudioStream]) stream?.getAudioTracks().forEach(track => { track.enabled = !isPaused; });
+    clearAllSilence();
+    for (const source of dualStream ? ['mic','system'] : ['default']) resetSilence(source);
+    statusText.textContent = isPaused ? '已暂停采集，已有回答仍可查看。' : '正在聆听';
+  }
+
   return {
+    togglePause,
+    get isPaused() { return isPaused; },
+    get hasSystemAudio() { return dualStream; },
     get isRecording() { return isRecording; },
     get captureSystemAudio() { return captureSystemAudio; },
   };

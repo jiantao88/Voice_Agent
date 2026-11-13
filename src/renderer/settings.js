@@ -7,6 +7,7 @@ export function createSettings({ elements, electronAPI }) {
 
   let currentMode = 'candidate';
   let activePosition = localStorage.getItem('active-position') || '';
+  let selectedHistoryItem = null;
   let history = JSON.parse(localStorage.getItem('interview-history') || '[]');
 
   // --- Settings panel ---
@@ -92,7 +93,8 @@ export function createSettings({ elements, electronAPI }) {
 
   async function refreshDeviceList() {
     try {
-      await navigator.mediaDevices.getUserMedia({ audio: true });
+      // Enumerating settings must not start a new microphone capture.
+
       const devices = await navigator.mediaDevices.enumerateDevices();
       const audioInputs = devices.filter(d => d.kind === 'audioinput');
       audioDeviceSelect.innerHTML = '';
@@ -147,9 +149,10 @@ export function createSettings({ elements, electronAPI }) {
   // --- History ---
   function addToHistory(question, answer) {
     history.unshift({
-      question: question.substring(0, 80),
-      answer: answer.substring(0, 200),
+      question,
+      answer,
       time: new Date().toLocaleTimeString(),
+      createdAt: new Date().toISOString(),
       mode: currentMode,
     });
     if (history.length > 20) history.pop();
@@ -165,13 +168,24 @@ export function createSettings({ elements, electronAPI }) {
     }
     for (const item of history) {
       const div = document.createElement('div');
-      div.className = 'history-item';
+      div.className = `history-item${selectedHistoryItem === item ? ' active' : ''}`;
+      div.setAttribute('aria-pressed', String(selectedHistoryItem === item));
       div.tabIndex = 0;
       div.setAttribute('role', 'button');
-      div.innerHTML = `<div class="history-question">${item.question}</div><div class="history-meta">${item.time} · ${item.mode === 'candidate' ? '面试者' : '面试官'}</div>`;
+      const question = document.createElement('div'); question.className = 'history-question'; question.textContent = item.question || '未命名问题';
+      const meta = document.createElement('div'); meta.className = 'history-meta'; meta.textContent = `${item.createdAt ? new Date(item.createdAt).toLocaleString('zh-CN') : item.time} · ${item.mode === 'candidate' ? '回答辅助' : '面试官'}`;
+      div.append(question, meta);
       const openHistoryItem = () => {
-        const target = currentMode === 'candidate' ? elements.aiResponse : elements.interviewerResponse;
-        target.innerHTML = item.answer.replace(/\n/g, '<br>');
+        selectedHistoryItem = item;
+        elements.historyQuestion.textContent = item.question || '未命名问题';
+        elements.historyMeta.textContent = meta.textContent;
+        elements.historyAnswer.textContent = item.answer || '这条记录暂无回答内容。';
+        elements.historyAnswer.scrollTop = 0;
+        for (const row of historyList.children) {
+          const selected = row === div;
+          row.classList.toggle('active', selected);
+          row.setAttribute('aria-pressed', String(selected));
+        }
       };
       div.addEventListener('click', openHistoryItem);
       div.addEventListener('keydown', (event) => {
@@ -185,6 +199,10 @@ export function createSettings({ elements, electronAPI }) {
 
   clearHistoryBtn.addEventListener('click', () => {
     history = [];
+    selectedHistoryItem = null;
+    elements.historyQuestion.textContent = '选择一条对话';
+    elements.historyMeta.textContent = '';
+    elements.historyAnswer.textContent = '还没有对话记录。生成回答后会自动保存在这里。';
     localStorage.removeItem('interview-history');
     renderHistory();
   });
@@ -202,8 +220,11 @@ export function createSettings({ elements, electronAPI }) {
     for (const pdf of result.pdfs) {
       const div = document.createElement('div');
       div.className = 'pdf-item';
-      div.innerHTML = `<span class="pdf-name">${pdf.filename}</span><span class="pdf-chunks">${pdf.chunks} 条</span><button class="small-btn danger" data-filename="${pdf.filename}">删除</button>`;
-      div.querySelector('button').addEventListener('click', async (e) => {
+      const name = document.createElement('button'); name.className = 'pdf-name small-btn'; name.textContent = pdf.filename;
+      const count = document.createElement('span'); count.className = 'pdf-chunks'; count.textContent = `${pdf.chunks} 条`;
+      const remove = document.createElement('button'); remove.className = 'small-btn danger'; remove.dataset.filename = pdf.filename; remove.textContent = '删除';
+      div.append(name, count, remove);
+      remove.addEventListener('click', async (e) => {
         const button = e.currentTarget;
         if (button.dataset.confirm !== 'true') {
           button.dataset.confirm = 'true';

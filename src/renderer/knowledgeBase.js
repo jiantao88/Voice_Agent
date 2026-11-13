@@ -1,3 +1,7 @@
+function escapeHTML(value) {
+  return String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+}
+
 export function createKnowledgeBase({ elements, electronAPI, refreshPDFList }) {
   const { kbFullpage, kbBackBtn, kbGroupList, kbAddGroupBtn, kbFileList, kbSearchInput,
     kbChunkList, kbChunkCount, kbAddChunkBtn, kbUploadBtn, kbViewList, kbViewGrid,
@@ -183,7 +187,8 @@ export function createKnowledgeBase({ elements, electronAPI, refreshPDFList }) {
   });
 
   async function loadKBData() {
-    await Promise.all([loadGroups(), loadFiles(), loadChunks()]);
+    await loadGroups();
+    await Promise.all([loadFiles(), loadChunks()]);
   }
 
   async function loadGroups() {
@@ -200,7 +205,7 @@ export function createKnowledgeBase({ elements, electronAPI, refreshPDFList }) {
     for (const pdf of result.pdfs) {
       const div = document.createElement('div');
       div.className = `kb-file-item${kbActiveFile === pdf.filename ? ' active' : ''}`;
-      div.innerHTML = `<span class="kb-file-icon">📄</span><span class="kb-file-name">${pdf.filename}</span><span class="kb-file-badge">${pdf.chunks}</span>`;
+      div.innerHTML = `<span class="kb-file-icon">📄</span><span class="kb-file-name">${escapeHTML(pdf.filename)}</span><span class="kb-file-badge">${pdf.chunks}</span>`;
       enableKeyboardAction(div, () => {
         const wasActive = kbActiveFile === pdf.filename;
         kbActiveFile = wasActive ? '' : pdf.filename;
@@ -266,7 +271,7 @@ export function createKnowledgeBase({ elements, electronAPI, refreshPDFList }) {
       const isExpanded = kbActivePosition === pos.id;
       const posItem = document.createElement('div');
       posItem.className = `kb-group-item position${isExpanded ? ' expanded' : ''}${kbActivePosition === pos.id && kbActiveDomain === '' ? ' active' : ''}`;
-      posItem.innerHTML = `<span class="kb-group-icon">${isExpanded ? '▼' : '▶'}</span><span class="kb-group-name">${pos.name}</span><span class="kb-group-badge">${pos.domains.length}</span>`;
+      posItem.innerHTML = `<span class="kb-group-icon">${isExpanded ? '▼' : '▶'}</span><span class="kb-group-name">${escapeHTML(pos.name)}</span><span class="kb-group-badge">${pos.domains.length}</span>`;
       enableKeyboardAction(posItem, () => {
         if (kbActivePosition === pos.id && kbActiveDomain === '') {
           kbActivePosition = ''; kbActiveDomain = '';
@@ -290,7 +295,7 @@ export function createKnowledgeBase({ elements, electronAPI, refreshPDFList }) {
         for (const domain of pos.domains) {
           const domItem = document.createElement('div');
           domItem.className = `kb-group-item domain${kbActiveDomain === domain.id ? ' active' : ''}`;
-          domItem.innerHTML = `<span class="kb-group-icon">·</span><span class="kb-group-name">${domain.name}</span>`;
+          domItem.innerHTML = `<span class="kb-group-icon">·</span><span class="kb-group-name">${escapeHTML(domain.name)}</span>`;
           domItem.style.paddingLeft = '28px';
           enableKeyboardAction(domItem, (e) => {
             e.stopPropagation();
@@ -335,12 +340,12 @@ export function createKnowledgeBase({ elements, electronAPI, refreshPDFList }) {
     for (const chunk of chunks) {
       const div = document.createElement('div');
       div.className = 'kb-chunk-item';
-      const typeClass = chunk.sourceType || 'pdf';
+      const typeClass = ['manual', 'markdown', 'pdf'].includes(chunk.sourceType) ? chunk.sourceType : 'pdf';
       const typeLabel = typeClass === 'manual' ? '手动' : typeClass === 'markdown' ? 'MD' : 'PDF';
-      const posTag = chunk.position ? `<span class="kb-chunk-tag position">${getPositionName(chunk.position)}</span>` : '';
-      const domainTag = chunk.domain ? `<span class="kb-chunk-tag group">${getDomainName(chunk.position, chunk.domain)}</span>` : '';
+      const posTag = chunk.position ? `<span class="kb-chunk-tag position">${escapeHTML(getPositionName(chunk.position))}</span>` : '';
+      const domainTag = chunk.domain ? `<span class="kb-chunk-tag group">${escapeHTML(getDomainName(chunk.position, chunk.domain))}</span>` : '';
       const time = chunk.updatedAt ? new Date(chunk.updatedAt).toLocaleDateString() : '';
-      div.innerHTML = `<div class="kb-chunk-header"><span class="kb-chunk-filename">${chunk.filename || ''}</span><span class="kb-chunk-tag ${typeClass}">${typeLabel}</span>${posTag}${domainTag}</div><div class="kb-chunk-content">${chunk.content.substring(0, 300)}</div><div class="kb-chunk-meta"><span class="kb-chunk-time">${time}</span><div class="kb-chunk-actions"><button class="small-btn" data-action="edit">编辑</button><button class="small-btn danger" data-action="delete">删除</button></div></div>`;
+      div.innerHTML = `<div class="kb-chunk-header"><span class="kb-chunk-filename">${escapeHTML(chunk.filename)}</span><span class="kb-chunk-tag ${typeClass}">${typeLabel}</span>${posTag}${domainTag}</div><div class="kb-chunk-content">${escapeHTML(chunk.content)}</div><div class="kb-chunk-meta"><span class="kb-chunk-time">${time}</span><div class="kb-chunk-actions"><button class="small-btn" data-action="edit">编辑</button><button class="small-btn danger" data-action="delete">删除</button></div></div>`;
       div.querySelector('[data-action="edit"]').addEventListener('click', (e) => { e.stopPropagation(); openDrawer(chunk); });
       div.querySelector('[data-action="delete"]').addEventListener('click', async (e) => {
         e.stopPropagation();

@@ -19,6 +19,7 @@ function createElement(initialClasses = []) {
   const attributes = new Map();
   const arrow = { classList: createClassList() };
   let html = '';
+  const listeners = {};
   return {
     classList: createClassList(initialClasses),
     dataset: {},
@@ -29,7 +30,8 @@ function createElement(initialClasses = []) {
     get innerHTML() { return html; },
     set innerHTML(value) { html = value; },
     get innerText() { return html.replace(/<[^>]+>/g, ''); },
-    addEventListener() {},
+    addEventListener(name, callback) { listeners[name] = callback; },
+    click() { listeners.click?.(); },
     appendChild() {},
     querySelector(selector) { return selector === '.debug-arrow' ? arrow : null; },
     setAttribute(name, value) { attributes.set(name, String(value)); },
@@ -102,4 +104,56 @@ describe('AI answer presentation', () => {
     finishCompletion({ success: true });
     await request;
   });
+});
+
+
+it('preserves the previous answer and its question until a new answer completes', async () => {
+  const callbacks = {};
+  let finish;
+  const elements = createElements();
+  elements.aiResponse.innerHTML = '<p>旧回答</p>';
+  elements.aiQuestion.textContent = '旧问题';
+  const api = {
+    aiCompletion: () => new Promise(resolve => { finish = resolve; }),
+    onAIStream: fn => { callbacks.stream = fn; },
+    onAIStreamEnd: fn => { callbacks.end = fn; },
+    onAIQuestion: fn => { callbacks.question = fn; },
+    onAIProgress() {}, onRAGDebug() {}, onPDFAgentStream() {},
+  };
+  const chat = createAIChat({ elements, electronAPI: api, getSelectedText: () => '新问题', getCurrentMode: () => 'candidate', getActivePosition: () => '', addToHistory() {} });
+  const request = chat.requestAICompletion('新问题');
+  callbacks.question('新问题'); callbacks.stream('新回答');
+  expect(elements.aiResponse.innerHTML).toContain('旧回答');
+  expect(elements.aiQuestion.textContent).toBe('旧问题');
+  callbacks.end({ citations: [] });
+  expect(elements.aiResponse.innerHTML).toContain('新回答');
+  expect(elements.aiQuestion.textContent).toBe('新问题');
+  finish({success:true}); await request;
+});
+
+it('does not replace a history answer until the user accepts the completed response', async () => {
+  const callbacks = {};
+  let finish;
+  const elements = createElements();
+  elements.acceptAnswerBtn = createElement(['hidden']);
+  elements.aiResponse.innerHTML = '<p>历史回答</p>';
+  elements.aiResponse.dataset.history = 'true';
+  elements.aiQuestion.textContent = '历史问题';
+  const api = {
+    aiCompletion: () => new Promise(resolve => { finish = resolve; }),
+    onAIStream: fn => { callbacks.stream = fn; },
+    onAIStreamEnd: fn => { callbacks.end = fn; },
+    onAIQuestion: fn => { callbacks.question = fn; },
+    onAIProgress() {}, onRAGDebug() {}, onPDFAgentStream() {},
+  };
+  const chat = createAIChat({ elements, electronAPI: api, getSelectedText: () => '新问题', getCurrentMode: () => 'candidate', getActivePosition: () => '', addToHistory() {} });
+  const request = chat.requestAICompletion('新问题');
+  callbacks.stream('新回答'); callbacks.end({ citations: [] });
+  expect(elements.aiResponse.innerHTML).toContain('历史回答');
+  expect(elements.acceptAnswerBtn.classList.contains('hidden')).toBe(false);
+  elements.acceptAnswerBtn.click();
+  expect(elements.aiResponse.innerHTML).toContain('新回答');
+  expect(elements.aiQuestion.textContent).toBe('新问题');
+  expect(elements.aiResponse.dataset.history).toBeUndefined();
+  finish({success:true}); await request;
 });

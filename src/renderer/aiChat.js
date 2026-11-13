@@ -153,11 +153,14 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
   let processingStartedAt = 0;
   let loadingStage = '正在检索知识并等待 AI 响应';
   let loadingTimer = null;
+  let pendingQuestion = '';
+  let pendingPresentation = null;
+  elements.acceptAnswerBtn?.addEventListener('click', () => pendingPresentation?.());
 
   function updateLoadingMessage() {
     if (!isAIProcessing || !activeResponseTarget) return;
     const elapsedSeconds = Math.max(0, (Date.now() - processingStartedAt) / 1000);
-    activeResponseTarget.dataset.loadingMessage = `${loadingStage}（已等待 ${elapsedSeconds.toFixed(1)}s）`;
+    activeResponseTarget.dataset.loadingMessage = `${pendingQuestion && pendingQuestion !== aiQuestion.textContent ? `下一问题：${pendingQuestion} · ` : ''}${loadingStage}（已等待 ${elapsedSeconds.toFixed(1)}s）`;
   }
 
   function setLoadingStage(message) {
@@ -183,7 +186,7 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
     triggerAIBtn.disabled = true;
     recommendQuestionsBtn.disabled = true;
     evaluateAnswerBtn.disabled = true;
-    target.innerHTML = '';
+    clearEmptyState(target);
     target.classList.add('loading');
     target.setAttribute('aria-busy', 'true');
     processingStartedAt = Date.now();
@@ -247,11 +250,14 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
     if (text.trim()) requestAICompletion(text);
   });
 
-  async function requestAICompletion(text) {
-    if (isAIProcessing) return;
+  async function requestAICompletion(text, instruction = '') {
+    if (isAIProcessing || !text.trim()) return;
+    pendingPresentation = null;
+    elements.acceptAnswerBtn?.classList.add('hidden');
+    pendingQuestion = text;
     const target = getCurrentMode() === 'candidate' ? aiResponse : interviewerResponse;
     beginAIProcessing(target);
-    aiQuestion.classList.remove('visible');
+    if (!aiResponse.innerText.trim()) { aiQuestion.textContent = text; aiQuestion.classList.add('visible'); }
     aiCitations.innerHTML = '';
     answerEvidence?.classList.add('hidden');
     answerEvidence?.removeAttribute('open');
@@ -263,9 +269,9 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
     ragDebugToggle.querySelector('.debug-arrow')?.classList.remove('open');
 
     const mode = getCurrentMode() === 'candidate' ? 'copilot' : 'interviewer-evaluate';
-    const background = getCurrentMode() === 'interviewer' ? jdInput.value : '';
+    const background = getCurrentMode() === 'interviewer' ? jdInput.value : instruction;
     const position = getActivePosition();
-    await invokeAICompletion(target, text, mode, background, position);
+    await invokeAICompletion(target, text, mode, background, position, elements.sceneSelect?.value || 'interview');
   }
 
   // --- IPC listeners ---
@@ -275,46 +281,48 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
   });
 
   electronAPI.onAIQuestion((question) => {
-    aiQuestion.textContent = question;
-    aiQuestion.classList.add('visible');
+    pendingQuestion = question;
+    if (!aiResponse.innerText.trim()) { aiQuestion.textContent = question; aiQuestion.classList.add('visible'); }
   });
 
   electronAPI.onAIProgress((progress) => {
     if (!isAIProcessing) return;
-    const ragTiming = Number.isFinite(Number(progress?.ragMs))
-      ? `（RAG ${Math.round(progress.ragMs)}ms）`
-      : '';
-    setLoadingStage(`${progress?.message || '正在处理'}${ragTiming}`);
+    setLoadingStage(progress?.stage === 'rag' ? '正在查找相关材料' : '正在组织回答');
   });
 
   electronAPI.onAIStreamEnd((data = {}) => {
     const target = activeResponseTarget;
-    target.classList.remove('loading');
-    clearEmptyState(target);
-    if (aiStreamText.trim()) {
-      target.innerHTML = marked.parse(aiStreamText);
-      target.scrollTop = 0;
-    }
+    const answer = aiStreamText;
+    const question = pendingQuestion || aiQuestion.textContent || getSelectedText();
     resetAIProcessing();
-
-    if (data.citations && data.citations.length > 0) renderCitations(data.citations);
-
-    if (target === aiResponse && (data.citations?.length > 0 || ragDebugContent.innerHTML.trim())) {
-      answerEvidence?.classList.remove('hidden');
-      if (answerEvidenceLabel) {
-        const citationCount = data.citations?.length || 0;
-        answerEvidenceLabel.textContent = citationCount > 0 ? `回答依据 · ${citationCount} 条` : '回答依据';
+    if (data.error) { appendInlineError(target, data.error); return; }
+    if (!answer.trim()) return;
+    addToHistory(question, answer);
+    const present = () => {
+      // Escape raw HTML before parsing model-generated Markdown.
+      target.innerHTML = marked.parse(answer.replace(/</g, '&lt;').replace(/>/g, '&gt;'));
+      target.querySelectorAll?.('a').forEach(link => {
+        if (!/^https?:/i.test(link.getAttribute('href') || '')) link.removeAttribute('href');
+      });
+      target.scrollTop = 0;
+      delete target.dataset.history;
+      aiQuestion.textContent = question;
+      aiQuestion.classList.add('visible');
+      if (data.citations?.length) renderCitations(data.citations);
+      if (target === aiResponse && (data.citations?.length || ragDebugContent.innerHTML.trim())) {
+        answerEvidence?.classList.remove('hidden');
+        if (answerEvidenceLabel) answerEvidenceLabel.textContent = data.citations?.length ? `回答依据 · ${data.citations.length} 条` : '回答依据';
       }
-    }
-
-    if (data.error) {
-      appendInlineError(target, data.error);
-    }
-
-    const responseText = target.innerText;
-    if (responseText && !responseText.includes('显示在这里')) {
-      addToHistory(aiQuestion.textContent || getSelectedText().substring(0, 50), responseText);
-    }
+      elements.acceptAnswerBtn?.classList.add('hidden');
+      pendingPresentation = null;
+      target.dispatchEvent?.(new CustomEvent('answer-presented', { detail: data }));
+    };
+    const selection = globalThis.getSelection?.();
+    const reading = target.dataset.history === 'true' || target.scrollTop > 24 || target.classList.contains('answer-expanded') || (selection && !selection.isCollapsed && target.contains?.(selection.anchorNode));
+    if (reading && elements.acceptAnswerBtn) {
+      pendingPresentation = present;
+      elements.acceptAnswerBtn.classList.remove('hidden');
+    } else present();
   });
 
   electronAPI.onRAGDebug((trace) => {
@@ -355,11 +363,9 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
     for (const c of citations) {
       const div = document.createElement('div');
       div.className = 'citation-item';
-      const badge = c.sourceType === 'pdf' ? '<span class="citation-badge pdf">PDF</span>' : '<span class="citation-badge web">WEB</span>';
       const name = c.filename || c.source || '';
       const page = c.pageRange ? ` - ${c.pageRange}` : '';
-      const score = c.score ? `<span class="citation-score">${Math.round(c.score * 100)}%</span>` : '';
-      div.innerHTML = `${badge} <span>${name}${page}</span> ${score}`;
+      div.textContent = `${c.sourceType === 'pdf' ? '材料' : '网页'} · ${name}${page}`;
       aiCitations.appendChild(div);
     }
   }

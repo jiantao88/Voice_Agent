@@ -41,10 +41,10 @@ class InterviewEngine {
       return;
     }
 
-    await this.#copilot(text, background, send, position);
+    await this.#copilot(text, background, send, position, options.scene);
   }
 
-  async #copilot(text, background, send, position) {
+  async #copilot(text, background, send, position, scene = 'interview') {
     const pipelineStart = Date.now();
     send('ai-progress', {
       stage: 'rag',
@@ -83,21 +83,25 @@ class InterviewEngine {
       ragMs: ragResponse.debugTrace?.timings?.total,
     });
 
+    const scenarioPrompt = scene === 'court'
+      ? '你是材料核对与表达助手。根据材料组织简短的事实陈述草稿，明确区分已知事实和待核对内容。不得虚构日期、金额、当事人、法律结论或引用。没有依据就说明资料不足，不以面试者身份回答。'
+      : '你是文档讨论助手。根据提供的材料回答当前问题，使用三到五句自然中文，先给结论再补充依据。材料未说明的事实要明确标记，不能编造。';
+    const scenarioContent = `当前问题：${extractedQ}\n对话：${text}\n补充要求：${background || ''}\n可用材料：${ragResponse.context?.combinedContext || '没有检索到相关材料'}`;
     let fullResponse = '';
     let llmMetrics = null;
     let citations = [];
     if (ragResponse.searchPerformed && ragResponse.context.combinedContext) {
       citations = ragResponse.context.citations;
       fullResponse = await this.#stream(send, [
-        { role: 'system', content: '你是一位专业的面试助手。回答必须是一段简短、自然、可直接复述的中文口语，不要使用标题或列表。' },
-        { role: 'user', content: buildContextualRAGPrompt(background, text, history, extractedQ, ragResponse.context.combinedContext) },
+        { role: 'system', content: scene === 'interview' ? '你是一位专业的面试助手。回答必须是一段简短、自然、可直接复述的中文口语，不要使用标题或列表。' : scenarioPrompt },
+        { role: 'user', content: scene === 'interview' ? buildContextualRAGPrompt(background, text, history, extractedQ, ragResponse.context.combinedContext) : scenarioContent },
       ], { onMetrics: metrics => { llmMetrics = metrics; } });
       this.#sendRagTimingUpdate(send, ragResponse.debugTrace, llmMetrics);
       send('ai-stream-end', { citations });
     } else {
       fullResponse = await this.#stream(send, [
-        { role: 'system', content: '你是一位专业的面试助手。回答必须是一段简短、自然、可直接复述的中文口语，不要使用标题或列表。' },
-        { role: 'user', content: buildPrompt(background, text) },
+        { role: 'system', content: scene === 'interview' ? '你是一位专业的面试助手。回答必须是一段简短、自然、可直接复述的中文口语，不要使用标题或列表。' : scenarioPrompt },
+        { role: 'user', content: scene === 'interview' ? buildPrompt(background, text) : scenarioContent },
       ], { onMetrics: metrics => { llmMetrics = metrics; } });
       this.#sendRagTimingUpdate(send, ragResponse.debugTrace, llmMetrics);
       send('ai-stream-end', { citations: [] });

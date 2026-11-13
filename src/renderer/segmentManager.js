@@ -263,6 +263,8 @@ export function createSegmentManager({ elements, onRequestAI, onSegmentChange })
   }
 
   function render() {
+    const followLatest = transcriptArea.scrollHeight - transcriptArea.scrollTop - transcriptArea.clientHeight < 80;
+    const previousScroll = transcriptArea.scrollTop;
     if (segments.length === 0 && sourceState.size === 0) {
       transcriptArea.innerHTML = '<div class="empty-state compact"><div class="empty-title">等待语音输入</div><div class="empty-copy">开始录音后，转写内容会按段落出现在这里。</div></div>';
       return;
@@ -288,7 +290,7 @@ export function createSegmentManager({ elements, onRequestAI, onSegmentChange })
       if (role) {
         const speaker = document.createElement('span');
         speaker.className = 'segment-speaker';
-        speaker.textContent = role === 'me' ? '我' : '面试官';
+        speaker.textContent = role === 'me' ? '我' : (!elements.sceneSelect || elements.sceneSelect.value === 'interview' ? '面试官' : '对方');
         header.appendChild(speaker);
       }
 
@@ -333,7 +335,8 @@ export function createSegmentManager({ elements, onRequestAI, onSegmentChange })
       });
       transcriptArea.appendChild(div);
     }
-    transcriptArea.scrollTop = transcriptArea.scrollHeight;
+    transcriptArea.scrollTop = followLatest ? transcriptArea.scrollHeight : previousScroll;
+    elements.backLatestBtn?.classList.toggle('hidden', followLatest);
   }
 
   return {
