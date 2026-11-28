@@ -1,7 +1,9 @@
+import { isVirtualInputLabel } from './audioProcessing.js';
+
 export function createSettings({ elements, electronAPI }) {
   const { settingsBtn, settingsPanel, langSelect, asrEngineSelect, audioDeviceSelect,
     modelStatusItem, modelStatusIcon, modelStatusText, downloadModelBtn, modelProgress,
-    modelProgressFill, modelProgressText, systemAudioToggle,
+    modelProgressFill, modelProgressText,
     modeCandidateBtn, modeInterviewerBtn, candidatePanel, interviewerPanel,
     historyList, clearHistoryBtn, clearTranscriptBtn, positionSelect } = elements;
 
@@ -18,7 +20,6 @@ export function createSettings({ elements, electronAPI }) {
       langSelect.value = s.lang || 'zh';
       if (s.asrEngine) asrEngineSelect.value = s.asrEngine;
     }
-    systemAudioToggle.checked = localStorage.getItem('capture-system-audio') === 'true';
     handleAsrEngineChange();
     loadPositionOptions();
     switchMode(currentMode);
@@ -96,7 +97,9 @@ export function createSettings({ elements, electronAPI }) {
       // Enumerating settings must not start a new microphone capture.
 
       const devices = await navigator.mediaDevices.enumerateDevices();
-      const audioInputs = devices.filter(d => d.kind === 'audioinput');
+      const inputs = devices.filter(d => d.kind === 'audioinput');
+      const physical = inputs.filter(d => !isVirtualInputLabel(d.label));
+      const audioInputs = physical.length ? physical : inputs;
       audioDeviceSelect.innerHTML = '';
       for (const device of audioInputs) {
         const opt = document.createElement('option');
@@ -249,7 +252,9 @@ export function createSettings({ elements, electronAPI }) {
     elements.agentSteps.innerHTML = '';
     elements.agentContent.innerHTML = '<div class="empty-state compact"><div class="empty-title">等待选择文件</div><div class="empty-copy">选择 PDF 或 Markdown 后会开始解析。</div></div>';
     const result = await electronAPI.uploadPDF();
-    if (!result.success && !result.canceled) {
+    if (result.canceled) {
+      elements.agentPanel.classList.add('hidden');
+    } else if (!result.success) {
       elements.agentContent.innerHTML = `<div class="inline-error">上传失败：${result.error || '请稍后重试'}</div>`;
     }
     refreshPDFList();

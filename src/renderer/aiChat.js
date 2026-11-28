@@ -160,7 +160,11 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
   function updateLoadingMessage() {
     if (!isAIProcessing || !activeResponseTarget) return;
     const elapsedSeconds = Math.max(0, (Date.now() - processingStartedAt) / 1000);
-    activeResponseTarget.dataset.loadingMessage = `${pendingQuestion && pendingQuestion !== aiQuestion.textContent ? `下一问题：${pendingQuestion} · ` : ''}${loadingStage}（已等待 ${elapsedSeconds.toFixed(1)}s）`;
+    const message = `${pendingQuestion && pendingQuestion !== aiQuestion.textContent ? `下一问题：${pendingQuestion} · ` : ''}${loadingStage}（已等待 ${Math.floor(elapsedSeconds)}s）`;
+    if (activeResponseTarget.dataset.loadingMessage === message) return;
+    activeResponseTarget.dataset.loadingMessage = message;
+    const progress = activeResponseTarget === aiResponse ? elements.candidateProgress : elements.interviewerProgress;
+    if (progress) progress.textContent = message;
   }
 
   function setLoadingStage(message) {
@@ -207,6 +211,8 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
     interviewerResponse.setAttribute('aria-busy', 'false');
     clearInterval(loadingTimer);
     loadingTimer = null;
+    if (elements.candidateProgress) elements.candidateProgress.textContent = '';
+    if (elements.interviewerProgress) elements.interviewerProgress.textContent = '';
     delete aiResponse.dataset.loadingMessage;
     delete interviewerResponse.dataset.loadingMessage;
   }
@@ -426,9 +432,9 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
 
     html += '<div class="debug-step"><div class="debug-step-label">问题提取</div>';
     if (trace.extractedQuestion) {
-      html += `<div class="debug-step-value">${trace.extractedQuestion.question}<br><span style="color:#666">置信度: ${Math.round(trace.extractedQuestion.confidence * 100)}% · 方式: ${trace.extractedQuestion.method}</span></div>`;
+      html += `<div class="debug-step-value">${trace.extractedQuestion.question}<br><span style="color:var(--muted)">置信度: ${Math.round(trace.extractedQuestion.confidence * 100)}% · 方式: ${trace.extractedQuestion.method}</span></div>`;
     } else {
-      html += '<div class="debug-step-value" style="color:#666">未提取到问题</div>';
+      html += '<div class="debug-step-value" style="color:var(--muted)">未提取到问题</div>';
     }
     html += '</div>';
 
@@ -438,7 +444,7 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
       html += '<div class="debug-step"><div class="debug-step-label">知识库检索</div>';
       for (const r of trace.pdfResults) {
         const pct = Math.round((r.score || 0) * 100);
-        html += `<div class="debug-result-item"><div class="debug-score-bar"><div class="debug-score-fill" style="width:${pct}%"></div></div><div class="debug-result-meta"><span>${r.filename || ''}</span>${r.position ? `<span class="kb-chunk-tag">${r.position}</span>` : ''}${r.domain ? `<span class="kb-chunk-tag group">${r.domain}</span>` : ''}<span style="color:#4a9eff">${pct}%</span>${r.page ? `<span>P${r.page}</span>` : ''}</div><div class="debug-result-content">${r.content || ''}</div></div>`;
+        html += `<div class="debug-result-item"><div class="debug-score-bar"><div class="debug-score-fill" style="width:${pct}%"></div></div><div class="debug-result-meta"><span>${r.filename || ''}</span>${r.position ? `<span class="kb-chunk-tag">${r.position}</span>` : ''}${r.domain ? `<span class="kb-chunk-tag group">${r.domain}</span>` : ''}<span style="color:var(--accent)">${pct}%</span>${r.page ? `<span>P${r.page}</span>` : ''}</div><div class="debug-result-content">${r.content || ''}</div></div>`;
       }
       html += '</div>';
     }
@@ -455,7 +461,7 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
       html += '<div class="debug-step"><div class="debug-step-label">最终排序</div>';
       for (const r of trace.rankedResults) {
         const badge = r.sourceType === 'pdf' ? '<span class="citation-badge pdf">PDF</span>' : '<span class="citation-badge web">WEB</span>';
-        html += `<div class="debug-result-item"><div class="debug-result-meta">${badge} <span>${r.filename || ''}</span> <span style="color:#4a9eff">${Math.round((r.score || 0) * 100)}%</span></div><div class="debug-result-content">${r.contextSnippet || ''}</div></div>`;
+        html += `<div class="debug-result-item"><div class="debug-result-meta">${badge} <span>${r.filename || ''}</span> <span style="color:var(--accent)">${Math.round((r.score || 0) * 100)}%</span></div><div class="debug-result-content">${r.contextSnippet || ''}</div></div>`;
       }
       html += '</div>';
     }

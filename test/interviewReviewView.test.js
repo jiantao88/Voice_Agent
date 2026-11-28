@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildReviewDetailHTML, buildSessionListItemHTML } from '../src/renderer/interviewReviews.js';
+import { buildReviewDetailHTML, buildSessionListItemHTML, buildReportSummaryHTML } from '../src/renderer/interviewReviews.js';
 
 describe('interview review view helpers', () => {
   it('renders session list item with weak question and knowledge counts', () => {
@@ -29,7 +29,7 @@ describe('interview review view helpers', () => {
       knowledgeCount: 0,
     });
 
-    expect(html).toContain('未识别到问题');
+    expect(html).toContain('待总结');
   });
 
   it('renders review detail with weak questions and advice', () => {
@@ -79,4 +79,28 @@ describe('interview review view helpers', () => {
     expect(html).toContain('没有识别到明确的面试官问题');
     expect(html).toContain('开启系统音频');
   });
+
+  it('renders a saved summary on the report tab', () => {
+    const html = buildReportSummaryHTML({
+      review: {
+        summary: { totalQuestions: 0, weakQuestionCount: 0, unansweredCount: 0 },
+        conversationSummary: {
+          headline: '讨论了开局表现和引援',
+          points: ['对方认为纸面实力提升', '我提醒还要看磨合'],
+        },
+        weakQuestions: [],
+      },
+    });
+
+    expect(html).toContain('讨论要点');
+    expect(html).not.toContain('生成总结');
+    expect(html).toContain('还要看磨合');
+  });
+  it('offers manual generation for saved transcripts and prevents repeat clicks while pending', () => {
+    const session = { segments: [{ text: '开始讨论' }] };
+    expect(buildReportSummaryHTML(session)).toContain('生成总结');
+    expect(buildReportSummaryHTML(session, true)).toContain('disabled');
+    expect(buildReportSummaryHTML({ segments: [] })).not.toContain('data-generate-summary');
+  });
+
 });

@@ -40,7 +40,9 @@ export class HybridKnowledgeStore {
   load() {
     if (this.db) return;
     this.db = new Database(this.dbPath);
-    sqliteVec.load(this.db);
+    // SQLite loads native extensions from disk, outside Electron's virtual ASAR filesystem.
+    const extension = sqliteVec.getLoadablePath().replace(/([/\\])app\.asar([/\\])/, '$1app.asar.unpacked$2');
+    this.db.loadExtension(extension);
     this.db.pragma('journal_mode = WAL');
     this.db.pragma('foreign_keys = ON');
     this.#createBaseSchema();

@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  setTheme: theme => ipcRenderer.invoke('set-theme', theme),
   openFloating: () => ipcRenderer.invoke('open-floating'),
   getWorkspaceState: () => ipcRenderer.invoke('get-workspace-state'),
   pinFloating: pinned => ipcRenderer.invoke('pin-floating', pinned),
@@ -20,6 +21,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onStreamError: (callback) => ipcRenderer.on('stream-error', (_event, value) => callback(value)),
 
   // 系统音频捕获
+  startMacSystemAudio: () => ipcRenderer.invoke('start-mac-system-audio'),
+  stopMacSystemAudio: () => ipcRenderer.invoke('stop-mac-system-audio'),
+  onMacSystemAudio: (onFrame, onError) => {
+    const audio = (_event, frame) => onFrame(frame);
+    const error = (_event, message) => onError(message);
+    ipcRenderer.on('mac-system-pcm', audio);
+    ipcRenderer.on('mac-system-audio-error', error);
+    return () => {
+      ipcRenderer.removeListener('mac-system-pcm', audio);
+      ipcRenderer.removeListener('mac-system-audio-error', error);
+    };
+  },
   enableLoopbackAudio: () => ipcRenderer.invoke('enable-loopback-audio'),
   disableLoopbackAudio: () => ipcRenderer.invoke('disable-loopback-audio'),
 
@@ -35,6 +48,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   startInterviewSession: (payload) => ipcRenderer.invoke('start-interview-session', payload),
   recordInterviewSegment: (segment) => ipcRenderer.invoke('record-interview-segment', segment),
   endInterviewSession: (options) => ipcRenderer.invoke('end-interview-session', options),
+  generateSessionSummary: (id) => ipcRenderer.invoke('generate-session-summary', id),
   listInterviewSessions: () => ipcRenderer.invoke('list-interview-sessions'),
   getInterviewSession: (id) => ipcRenderer.invoke('get-interview-session', id),
 

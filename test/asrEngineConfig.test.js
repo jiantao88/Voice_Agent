@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { buildDoubaoASRResult, buildDoubaoRequestPayload, mapDoubaoUtterance } from '../src/lib/asrEngine.js';
+import { buildDoubaoASRResult, buildDoubaoRequestPayload, mapDoubaoUtterance, startASR } from '../src/lib/asrEngine.js';
 import { normalizeASRResult } from '../src/lib/asrTextNormalizer.js';
 
 describe('Doubao ASR context configuration', () => {
@@ -7,6 +7,12 @@ describe('Doubao ASR context configuration', () => {
 
   afterEach(() => {
     process.env = { ...originalEnv };
+  });
+
+  it.each([undefined, '   '])('rejects a missing or blank key before opening the cloud connection', async key => {
+    if (key === undefined) delete process.env.DOUBAO_API_KEY;
+    else process.env.DOUBAO_API_KEY = key;
+    await expect(startASR({ asrEngine: 'doubao' })).rejects.toThrow('缺少豆包密钥 DOUBAO_API_KEY');
   });
 
   it('sends technical hotwords inline by default', () => {

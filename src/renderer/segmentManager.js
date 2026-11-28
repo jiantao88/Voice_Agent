@@ -1,7 +1,13 @@
+import { createTranscriptEchoGate } from './transcriptEcho.js';
+
 function speakerIdFromUtterance(utterance) {
   const speaker = utterance?.speaker;
   if (speaker === undefined || speaker === null || speaker === '') return null;
   return String(speaker);
+}
+
+function segmentClock() {
+  return new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
 }
 
 export function projectCumulativeUtterances({
@@ -57,7 +63,12 @@ export function projectCumulativeUtterances({
     const wasFinal = Boolean(segment.finalized);
     const changed = segment.text !== text
       || (speaker !== null && segment.speaker !== speaker)
-      || wasFinal !== definite;
+      || wasFinal !== definite
+      || (utterance.startMs != null && (segment.startMs !== utterance.startMs || segment.endMs !== utterance.endMs));
+    if (utterance.startMs != null) {
+      segment.startMs = utterance.startMs;
+      segment.endMs = utterance.endMs;
+    }
     if (speaker !== null) segment.speaker = speaker;
     segment.text = text;
     segment.finalized = definite;
@@ -115,6 +126,23 @@ export function createSegmentManager({ elements, onRequestAI, onSegmentChange })
   let segmentIdCounter = 0;
 
   const sourceState = new Map();
+  let echoGate = null;
+
+  function visible(segment) {
+    return segment.text.trim() && !echoGate?.hidden.has(segment.id);
+  }
+
+  function beginDualCapture() {
+    echoGate = createTranscriptEchoGate(publishSegment, render);
+  }
+
+  function endDualCapture() {
+    if (!echoGate) return;
+    echoGate.flush();
+    segments = segments.filter(segment => !echoGate.hidden.has(segment.id));
+    echoGate = null;
+    render();
+  }
 
   function getSource(sourceId) {
     if (!sourceState.has(sourceId)) {
@@ -126,15 +154,14 @@ export function createSegmentManager({ elements, onRequestAI, onSegmentChange })
   function getSelectedText() {
     if (selectedSegmentId !== null) {
       const seg = segments.find(s => s.id === selectedSegmentId);
-      if (seg) return seg.text;
+      if (seg && visible(seg)) return seg.text;
     }
-    if (segments.length > 0) return segments[segments.length - 1].text;
-    return '';
+    return segments.findLast(visible)?.text || '';
   }
 
   function startNewSegment(sourceId = 'default') {
     const state = getSource(sourceId);
-    const newSeg = { id: segmentIdCounter++, text: '', timestamp: new Date().toLocaleTimeString(), source: sourceId };
+    const newSeg = { id: segmentIdCounter++, text: '', timestamp: segmentClock(), source: sourceId };
     segments.push(newSeg);
     state.currentSegmentId = newSeg.id;
     state.consumedText = '';
@@ -154,10 +181,7 @@ export function createSegmentManager({ elements, onRequestAI, onSegmentChange })
     state.consumedText += seg.text;
     emitSegmentChange('finalize', seg);
 
-    const newSeg = { id: segmentIdCounter++, text: '', timestamp: new Date().toLocaleTimeString(), source: sourceId };
-    segments.push(newSeg);
-    state.currentSegmentId = newSeg.id;
-    emitSegmentChange('start', newSeg);
+    state.currentSegmentId = null;
     render();
   }
 
@@ -177,9 +201,14 @@ export function createSegmentManager({ elements, onRequestAI, onSegmentChange })
     render();
   }
 
-  function updateCurrentSegment(fullText, sourceId = 'default', speakerId = null) {
+  function updateCurrentSegment(fullText, sourceId = 'default', speakerId = null, utteranceScoped = false) {
+    if (!fullText?.trim()) return;
     const state = getSource(sourceId);
-    if (state.currentSegmentId === null) return;
+    if (state.currentSegmentId === null) {
+      const consumed = state.consumedText;
+      startNewSegment(sourceId);
+      state.consumedText = consumed;
+    }
     const seg = segments.find(s => s.id === state.currentSegmentId);
     if (!seg) return;
 
@@ -188,7 +217,7 @@ export function createSegmentManager({ elements, onRequestAI, onSegmentChange })
       state.consumedText += seg.text;
       emitSegmentChange('finalize', seg);
 
-      const newSeg = { id: segmentIdCounter++, text: '', timestamp: new Date().toLocaleTimeString(), source: sourceId, speaker: speakerId };
+      const newSeg = { id: segmentIdCounter++, text: '', timestamp: segmentClock(), source: sourceId, speaker: speakerId };
       segments.push(newSeg);
       state.currentSegmentId = newSeg.id;
       emitSegmentChange('start', newSeg);
@@ -196,7 +225,7 @@ export function createSegmentManager({ elements, onRequestAI, onSegmentChange })
 
     const current = segments.find(s => s.id === state.currentSegmentId);
     if (current) {
-      current.text = fullText.length > state.consumedText.length ? fullText.substring(state.consumedText.length) : fullText;
+      current.text = !utteranceScoped && fullText.length > state.consumedText.length ? fullText.substring(state.consumedText.length) : fullText;
       if (speakerId !== null) current.speaker = speakerId;
       emitSegmentChange('update', current);
     }
@@ -213,7 +242,7 @@ export function createSegmentManager({ elements, onRequestAI, onSegmentChange })
       sourceId,
       utterances,
       nextId: segmentIdCounter,
-      timestamp: new Date().toLocaleTimeString(),
+      timestamp: segmentClock(),
     });
 
     segments = projected.segments;
@@ -226,6 +255,11 @@ export function createSegmentManager({ elements, onRequestAI, onSegmentChange })
   }
 
   function clear() {
+    if (echoGate) {
+      // Clearing the view must not discard a real turn from the active review.
+      endDualCapture();
+      beginDualCapture();
+    }
     segments = [];
     selectedSegmentId = null;
     sourceState.clear();
@@ -250,6 +284,14 @@ export function createSegmentManager({ elements, onRequestAI, onSegmentChange })
   }
 
   function emitSegmentChange(action, seg) {
+    if (echoGate && (seg.source === 'mic' || seg.source === 'system')) {
+      echoGate.accept(action, seg);
+    } else {
+      publishSegment(action, seg);
+    }
+  }
+
+  function publishSegment(action, seg) {
     const role = getSpeakerRole(seg);
     onSegmentChange?.({
       action,
@@ -265,13 +307,14 @@ export function createSegmentManager({ elements, onRequestAI, onSegmentChange })
   function render() {
     const followLatest = transcriptArea.scrollHeight - transcriptArea.scrollTop - transcriptArea.clientHeight < 80;
     const previousScroll = transcriptArea.scrollTop;
-    if (segments.length === 0 && sourceState.size === 0) {
-      transcriptArea.innerHTML = '<div class="empty-state compact"><div class="empty-title">等待语音输入</div><div class="empty-copy">开始录音后，转写内容会按段落出现在这里。</div></div>';
+    if (!segments.some(visible)) {
+      transcriptArea.innerHTML = '<div class="empty-state compact"><div class="empty-title">等待语音输入</div><div class="empty-copy">开启系统声音后，双方的发言会分别显示在这里。</div></div>';
       return;
     }
 
     transcriptArea.innerHTML = '';
     for (const seg of segments) {
+      if (!visible(seg)) continue;
       const div = document.createElement('div');
       div.className = 'segment';
       div.tabIndex = 0;
@@ -340,6 +383,9 @@ export function createSegmentManager({ elements, onRequestAI, onSegmentChange })
   }
 
   return {
+    beginDualCapture,
+    endDualCapture,
+    beginSource(sourceId) { sourceState.delete(sourceId); },
     getSelectedText,
     startNewSegment,
     finalizeCurrentSegment,

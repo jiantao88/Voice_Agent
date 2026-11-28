@@ -1,10 +1,17 @@
+const path = require('node:path');
 const { FusesPlugin } = require('@electron-forge/plugin-fuses');
 const { FuseV1Options, FuseVersion } = require('@electron/fuses');
 
+const icon = path.join(__dirname, 'assets', 'icon');
+
 module.exports = {
   packagerConfig: {
+    icon,
+    extraResource: [`${icon}.png`],
+    // Vite externalizes the ASR and database modules. Forge prunes development dependencies.
+    ignore: file => Boolean(file) && !/^\/(?:package\.json$|\.vite(?:\/|$)|node_modules(?:\/|$))/.test(file),
     asar: {
-      unpack: '**/*.{node,dylib,so,dll}',
+      unpack: '{**/*.{node,dylib,so,dll},**/audiotee/bin/audiotee}',
     },
     extendInfo: {
       NSMicrophoneUsageDescription: '需要使用麦克风进行语音识别',
@@ -15,7 +22,7 @@ module.exports = {
   makers: [
     {
       name: '@electron-forge/maker-squirrel',
-      config: {},
+      config: { setupIcon: `${icon}.ico` },
     },
     {
       name: '@electron-forge/maker-dmg',
@@ -29,11 +36,11 @@ module.exports = {
     },
     {
       name: '@electron-forge/maker-deb',
-      config: {},
+      config: { options: { icon: `${icon}.png` } },
     },
     {
       name: '@electron-forge/maker-rpm',
-      config: {},
+      config: { options: { icon: `${icon}.png` } },
     },
   ],
   plugins: [

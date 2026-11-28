@@ -18,10 +18,12 @@ export function initWorkspace({ elements, electronAPI, recorder, aiChat }) {
   $('closeMaterials').onclick = () => setView('focus');
   function setPage(page) {
     document.body.dataset.page = page;
+    elements.reviewDetailPanel.classList.toggle('hidden', page !== 'report');
     $('historyPage').classList.toggle('hidden', page !== 'history');
     for (const [id, name] of [['navLive', 'live'], ['navKnowledge', 'knowledge'], ['navHistory', 'history']]) {
-      $(id).classList.toggle('active', page === name);
-      if (page === name) $(id).setAttribute('aria-current', 'page');
+      const selected = page === name || (page === 'report' && name === 'history');
+      $(id).classList.toggle('active', selected);
+      if (selected) $(id).setAttribute('aria-current', 'page');
       else $(id).removeAttribute('aria-current');
     }
   }
@@ -37,17 +39,22 @@ export function initWorkspace({ elements, electronAPI, recorder, aiChat }) {
   $('navHistory').onclick = () => {
     elements.kbBackBtn.click();
     setPage('history');
+    $('supportReviewTab').click();
     $('historyPageTitle').focus();
   };
   $('historyBackBtn').onclick = returnToLive;
+  $('reportLiveBtn').onclick = returnToLive;
+  $('reviewDetailClose').onclick = () => $('navHistory').click();
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && document.body.dataset.page === 'history') returnToLive();
+    if (event.key !== 'Escape') return;
+    if (document.body.dataset.page === 'report') $('navHistory').click();
+    else if (document.body.dataset.page === 'history') returnToLive();
   });
   setPage('live');
   $('floatBtn').onclick = async () => { publish(); await electronAPI.openFloating(); };
   $('pauseBtn').onclick = () => recorder.togglePause();
   $('sceneSelect').onchange = () => {
-    $('sessionTitle').textContent = { interview: '让每次表达，更从容。', document: '一起讨论，有据可答。', court: '核对材料，清楚表达。' }[$('sceneSelect').value];
+    $('sessionTitle').textContent = { interview: '面试会话', document: '文档讨论', court: '在线庭审' }[$('sceneSelect').value];
     $('positionSelect').hidden = $('sceneSelect').value !== 'interview';
     if ($('sceneSelect').value === 'court') setView('materials');
     publish();
@@ -132,4 +139,11 @@ export function initWorkspace({ elements, electronAPI, recorder, aiChat }) {
     publish();
   },1000);
   setView('focus'); publish();
+  return {
+    openReport() {
+      elements.kbBackBtn.click();
+      setPage('report');
+      elements.reviewDetailTitle.focus();
+    },
+  };
 }

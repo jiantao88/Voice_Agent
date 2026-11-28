@@ -1,15 +1,18 @@
-import { app, BrowserWindow, ipcMain, session, desktopCapturer, dialog, systemPreferences } from 'electron';
+import { app, BrowserWindow, ipcMain, session, desktopCapturer, dialog, nativeTheme } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
 import { config as dotenvConfig } from 'dotenv';
 import started from 'electron-squirrel-startup';
 
-dotenvConfig({ path: path.join(app.getAppPath(), '.env') });
+dotenvConfig({ path: path.join(app.isPackaged ? app.getPath('userData') : app.getAppPath(), '.env') });
+const appIcon = app.isPackaged
+  ? path.join(process.resourcesPath, 'icon.png')
+  : path.join(app.getAppPath(), 'assets', 'icon.png');
 
 const loopbackFeatures = [
   'MacLoopbackAudioForScreenShare',
-  'MacCatapSystemAudioLoopbackCapture',
+  'MacSckSystemAudioLoopbackOverride',
   'PulseaudioLoopbackForScreenShare',
 ];
 const existing = app.commandLine.getSwitchValue('enable-features');
@@ -23,16 +26,33 @@ if (started) {
   app.quit();
 }
 
+const macSystemAudio = createMacSystemAudio();
+app.on('before-quit', () => macSystemAudio.stop());
+
 let mainWindow = null;
 let floatingWindow = null;
 let latestWorkspaceState = {};
 
+const themeFile = path.join(app.getPath('userData'), 'appearance.txt');
+const windowColors = { light: '#fbfaf8', dark: '#171615' };
+
+function restoreTheme() {
+  let theme = 'light';
+  try {
+    if (fs.readFileSync(themeFile, 'utf8').trim() === 'dark') theme = 'dark';
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.warn('无法读取外观设置', error.message);
+  }
+  nativeTheme.themeSource = theme;
+}
+
 function openFloatingWindow() {
   if (floatingWindow && !floatingWindow.isDestroyed()) { floatingWindow.show(); return; }
   floatingWindow = new BrowserWindow({
+    icon: appIcon,
     width: 420, height: 660, minWidth: 360, minHeight: 480,
     title: '语音助手 · 悬浮模式', titleBarStyle: 'hiddenInset',
-    backgroundColor: '#f7f5f1', alwaysOnTop: false,
+    backgroundColor: windowColors[nativeTheme.themeSource], alwaysOnTop: false,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
   });
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
@@ -61,6 +81,7 @@ function send(channel, ...args) {
 
 const createWindow = () => {
   mainWindow = new BrowserWindow({
+    icon: appIcon,
     width: 1440,
     height: 900,
     minWidth: 960,
@@ -69,10 +90,14 @@ const createWindow = () => {
       preload: path.join(__dirname, 'preload.js'),
     },
     titleBarStyle: 'hiddenInset',
-    backgroundColor: '#f7f5f1',
+    backgroundColor: windowColors[nativeTheme.themeSource],
   });
 
-  mainWindow.on('closed', () => { mainWindow = null; floatingWindow?.close(); latestWorkspaceState = {}; });
+  mainWindow.webContents.on('render-process-gone', () => macSystemAudio.stop());
+  mainWindow.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
+    if (isMainFrame && !isSameDocument) macSystemAudio.stop();
+  });
+  mainWindow.on('closed', () => { macSystemAudio.stop(); mainWindow = null; floatingWindow?.close(); latestWorkspaceState = {}; });
 
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
     mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
@@ -85,6 +110,7 @@ const createWindow = () => {
 // Imports
 // ============================================================
 
+import { createMacSystemAudio } from './lib/macSystemAudio.js';
 import { startASR, feedAudio, stopASR } from './lib/asrEngine.js';
 import { checkModel, downloadModel } from './lib/modelDownloader.js';
 import { interviewEngine } from './lib/interviewEngine.js';
@@ -94,27 +120,74 @@ import { registerIPC } from './lib/ipcRouter.js';
 import { interviewSessionStore } from './lib/interviewSessionStore.js';
 import { buildInterviewReview } from './lib/interviewReviewAnalyzer.js';
 import { persistReviewKnowledge } from './lib/reviewKnowledgeService.js';
+import { queryChat } from './lib/gemini.js';
+import { buildSessionSummaryMessages, resolveSessionSummary, buildLocalSessionSummary, usableTurns } from './lib/sessionSummary.js';
 
 // ============================================================
 // IPC Routes (declarative)
 // ============================================================
 
+async function summarizeEndedSession(session) {
+  const local = buildLocalSessionSummary(session?.segments || []);
+  if (!local) return null;
+  let timer;
+  const modelPromise = queryChat(buildSessionSummaryMessages(session.segments, session.scene));
+  modelPromise.catch(() => {});
+  try {
+    const modelText = await Promise.race([
+      modelPromise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('总结超时')), 20000);
+      }),
+    ]);
+    return resolveSessionSummary(modelText, session.segments);
+  } catch (err) {
+    console.warn('[summary] 使用转写摘录:', err.message);
+    return local;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const pendingSummaries = new Map();
+
 const routes = {
+  'set-theme': (_ctx, theme) => {
+    if (theme !== 'light' && theme !== 'dark') throw new Error('无效的外观主题');
+    const temp = themeFile + '.' + process.pid + '.tmp';
+    fs.writeFileSync(temp, theme);
+    fs.renameSync(temp, themeFile);
+    nativeTheme.themeSource = theme;
+    for (const win of BrowserWindow.getAllWindows()) win.setBackgroundColor(windowColors[theme]);
+    return { success: true };
+  },
   'open-floating': async () => { openFloatingWindow(); return { success: true }; },
   'get-workspace-state': async () => latestWorkspaceState,
   'pin-floating': async (_ctx, pinned) => { floatingWindow?.setAlwaysOnTop(Boolean(pinned)); return { success: true }; },
   'restore-workspace': async () => { mainWindow?.show(); mainWindow?.focus(); return { success: true }; },
   // --- 系统音频捕获 ---
+  'start-mac-system-audio': async () => {
+    if (process.platform !== 'darwin') return { success: false };
+    const [major, minor] = process.getSystemVersion().split('.').map(Number);
+    if (major < 14 || (major === 14 && minor < 2)) return { success: false };
+    const root = app.isPackaged ? path.join(process.resourcesPath, 'app.asar.unpacked') : app.getAppPath();
+    const binary = path.join(root, 'node_modules', 'audiotee', 'bin', 'audiotee');
+    return macSystemAudio.start(binary,
+      frame => send('mac-system-pcm', frame),
+      message => send('mac-system-audio-error', message));
+  },
+  'stop-mac-system-audio': () => macSystemAudio.stop(),
   'enable-loopback-audio': async () => {
-    const micStatus = systemPreferences.getMediaAccessStatus('microphone');
-    const screenStatus = systemPreferences.getMediaAccessStatus('screen');
-    console.log(`[Loopback] Permission: mic=${micStatus}, screen=${screenStatus}`);
-    session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
-      const sources = await desktopCapturer.getSources({ types: ['screen'] });
-      if (sources.length === 0) throw new Error('No screen sources found');
-      console.log(`[Loopback] Using source: ${sources[0].name}, id: ${sources[0].id}`);
-      callback({ video: sources[0], audio: 'loopback' });
+    session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
+      if (!request.frame || request.frame !== mainWindow?.webContents.mainFrame) return callback({});
+      try {
+        const [screen] = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+        callback(screen ? { video: screen, audio: 'loopback' } : {});
+      } catch {
+        callback({});
+      }
     });
+    return { success: true };
   },
 
   'disable-loopback-audio': async () => {
@@ -139,7 +212,7 @@ const routes = {
   },
 
   'stop-doubao-stream': async (_ctx, sourceId) => {
-    stopASR(sourceId || 'default');
+    await stopASR(sourceId || 'default');
     return { success: true };
   },
 
@@ -189,21 +262,36 @@ const routes = {
     const active = interviewSessionStore.getActiveSession();
     if (!active) return { success: false, error: 'No active interview session' };
     const review = buildInterviewReview(active);
-    if (Number(review.summary?.totalQuestions || 0) === 0) {
+    const hasQuestions = Number(review.summary?.totalQuestions || 0) > 0;
+    if (!hasQuestions && !usableTurns(active.segments).length) {
       interviewSessionStore.discardSession(active.id);
       return {
         success: true,
         discarded: true,
         review,
         knowledgeCount: 0,
-        message: '未生成复盘：没有识别到面试官问题',
+        message: '没有可保存的转写',
       };
     }
-    const knowledgeCount = options.addToKnowledgeBase === false
+    const knowledgeCount = !hasQuestions || options.addToKnowledgeBase === false
       ? 0
       : await persistReviewKnowledge({ review, session: active, pineconeService });
     const session = interviewSessionStore.endSession(active.id, { review, knowledgeCount });
     return { success: true, session, review, knowledgeCount };
+  },
+
+  'generate-session-summary': async (_ctx, id) => {
+    const session = interviewSessionStore.getSession(id);
+    if (!session?.endedAt) throw new Error('请选择已结束的会话');
+    if (session.review?.conversationSummary?.headline) return { success: true, session };
+    if (!pendingSummaries.has(id)) {
+      const pending = summarizeEndedSession(session).then(summary => {
+        if (!summary) throw new Error('没有可总结的转写');
+        return { success: true, session: interviewSessionStore.saveConversationSummary(id, summary) };
+      }).finally(() => pendingSummaries.delete(id));
+      pendingSummaries.set(id, pending);
+    }
+    return pendingSummaries.get(id);
   },
 
   'list-interview-sessions': async () => ({ success: true, sessions: interviewSessionStore.listSessions() }),
@@ -331,6 +419,8 @@ async function transcribeWithLocal(audioBuffer, lang) {
 // ============================================================
 
 app.whenReady().then(() => {
+  restoreTheme();
+  if (process.platform === 'darwin' && !app.isPackaged) app.dock.setIcon(appIcon);
   session.defaultSession.setPermissionRequestHandler(
     (webContents, permission, callback) => {
       if (permission === 'media' || permission === 'display-capture') {

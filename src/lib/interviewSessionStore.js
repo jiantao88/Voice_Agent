@@ -1,11 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { usableTurns } from './sessionSummary.js';
 import { app } from 'electron';
 
 function defaultStorePath() {
   const baseDir = app?.getPath ? app.getPath('userData') : process.cwd();
   return path.join(baseDir, 'interview-review', 'sessions.json');
+}
+
+function defaultSessionTitle(startedAt, scene) {
+  const name = { document: '文档讨论', court: '在线庭审' }[scene] || '面试会话';
+  return `${name} · ${new Date(startedAt).toLocaleDateString('zh-CN')}`;
 }
 
 function compactSession(session) {
@@ -20,6 +26,7 @@ function compactSession(session) {
     questionCount: session.review?.summary?.totalQuestions || 0,
     weakQuestionCount: session.review?.summary?.weakQuestionCount || 0,
     knowledgeCount: session.knowledgeCount || 0,
+    summaryHeadline: session.review?.conversationSummary?.headline || '',
   };
 }
 
@@ -30,7 +37,7 @@ export class InterviewSessionStore {
     this.activeSessionId = null;
   }
 
-  startSession({ position = '', mode = 'candidate', title = '' } = {}) {
+  startSession({ position = '', mode = 'candidate', title = '', scene = '' } = {}) {
     this.#load();
     const active = this.getActiveSession();
     if (active && !active.endedAt) return active;
@@ -38,9 +45,10 @@ export class InterviewSessionStore {
     const now = new Date().toISOString();
     const session = {
       id: crypto.randomUUID(),
-      title: title || `面试复盘 ${new Date().toLocaleString('zh-CN')}`,
+      title: title || defaultSessionTitle(now, scene),
       position,
       mode,
+      scene,
       startedAt: now,
       endedAt: '',
       segments: [],
@@ -63,6 +71,13 @@ export class InterviewSessionStore {
 
     const key = String(segment.id ?? `${segment.source || 'default'}-${Date.now()}`);
     const existingIndex = session.segments.findIndex(item => String(item.id) === key);
+    if (segment.action === 'remove') {
+      if (existingIndex >= 0) {
+        session.segments.splice(existingIndex, 1);
+        this.#save();
+      }
+      return session;
+    }
     const next = {
       id: key,
       source: segment.source || 'default',
@@ -108,6 +123,17 @@ export class InterviewSessionStore {
     return session;
   }
 
+  saveConversationSummary(id, summary) {
+    const session = this.getSession(id);
+    if (!session?.endedAt) throw new Error('会话尚未结束');
+    session.review = { ...session.review, conversationSummary: summary };
+    if (session.title === defaultSessionTitle(session.startedAt, session.scene) || session.title?.startsWith('面试复盘 ')) {
+      session.title = summary.headline;
+    }
+    this.#save();
+    return session;
+  }
+
   getActiveSession() {
     this.#load();
     return this.activeSessionId ? this.getSession(this.activeSessionId) : null;
@@ -121,7 +147,11 @@ export class InterviewSessionStore {
   listSessions() {
     this.#load();
     return this.sessions
-      .filter(session => session.endedAt && session.review && Number(session.review?.summary?.totalQuestions || 0) > 0)
+      .filter(session => session.endedAt && session.review && (
+        Number(session.review?.summary?.totalQuestions || 0) > 0
+        || Boolean(session.review?.conversationSummary?.headline)
+        || usableTurns(session.segments).length > 0
+      ))
       .map(compactSession);
   }
 

@@ -1,5 +1,8 @@
+import './styles/theme.css';
 import './index.css';
 import './styles/workspace.css';
+import './styles/report.css';
+import './styles/studio.css';
 if (new URLSearchParams(location.search).has('floating')) {
   import('./renderer/floating.js');
 } else if (window.electronAPI) {

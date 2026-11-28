@@ -1,5 +1,3 @@
-import './index.css';
-import './styles/workspace.css';
 import { initWorkspace } from './renderer/workspace.js';
 import { marked } from 'marked';
 import { createSegmentManager } from './renderer/segmentManager.js';
@@ -25,6 +23,7 @@ const elements = {
   candidatePanel: $('candidatePanel'), interviewerPanel: $('interviewerPanel'),
   acceptAnswerBtn: $('acceptAnswerBtn'), sceneSelect: $('sceneSelect'),
   aiQuestion: $('aiQuestion'), aiResponse: $('aiResponse'), aiCitations: $('aiCitations'),
+  candidateProgress: $('candidateProgress'), interviewerProgress: $('interviewerProgress'),
   triggerAIBtn: $('triggerAIBtn'),
   uploadPDFBtn: $('uploadPDFBtn'), pdfList: $('pdfList'), pdfStatus: $('pdfStatus'),
   jdInput: $('jdInput'), recommendQuestionsBtn: $('recommendQuestionsBtn'),
@@ -54,7 +53,7 @@ const elements = {
   ragDebugPanel: $('ragDebugPanel'), ragDebugToggle: $('ragDebugToggle'),
   ragDebugContent: $('ragDebugContent'),
   answerEvidence: $('answerEvidence'), answerEvidenceLabel: $('answerEvidenceLabel'),
-  systemAudioToggle: $('systemAudioToggle'),
+  systemAudioToggle: $('systemAudioToggle'), micLevel: $('micLevel'), systemLevel: $('systemLevel'), systemChannelState: $('systemChannelState'),
   agentPanel: $('agentPanel'), agentSteps: $('agentSteps'), agentContent: $('agentContent'),
   positionSelect: $('positionSelect'),
   reviewSessionList: $('reviewSessionList'), reviewRefreshBtn: $('reviewRefreshBtn'),
@@ -65,6 +64,28 @@ const elements = {
 };
 
 const electronAPI = window.electronAPI;
+
+const appearance = document.querySelector('.appearance-setting');
+const darkTheme = window.matchMedia('(prefers-color-scheme: dark)');
+function syncThemeControl() {
+  appearance.querySelector(`input[value="${darkTheme.matches ? 'dark' : 'light'}"]`).checked = true;
+}
+syncThemeControl();
+darkTheme.addEventListener('change', syncThemeControl);
+appearance.addEventListener('change', async event => {
+  const error = appearance.querySelector('.theme-error');
+  error.hidden = true;
+  appearance.disabled = true;
+  try {
+    const result = await electronAPI.setTheme(event.target.value);
+    if (!result.success) throw new Error(result.error);
+  } catch {
+    error.hidden = false;
+    syncThemeControl();
+  } finally {
+    appearance.disabled = false;
+  }
+});
 
 // --- 初始化模块（按依赖顺序） ---
 
@@ -101,6 +122,7 @@ const kb = createKnowledgeBase({
 const interviewReviews = createInterviewReviews({
   elements,
   electronAPI,
+  showReport: () => workspace.openReport(),
 });
 
 function initSupportTabs() {
@@ -146,7 +168,9 @@ const recorder = createAudioRecorder({
   electronAPI,
   getActivePosition: () => settings.getActivePosition(),
   getCurrentMode: () => settings.getCurrentMode(),
-  onReviewComplete: () => interviewReviews.refreshReviewSessions(),
+  onReviewComplete: (result) => {
+    if (result.session) interviewReviews.showSession(result.session);
+  },
 });
 
 // --- IPC: 流式识别结果 ---
@@ -167,12 +191,13 @@ electronAPI.onStreamResult((data) => {
   } else if (data.text) {
     fullText = data.text;
   }
-  segmentManager.updateCurrentSegment(fullText, sourceId, speakerId);
+  segmentManager.updateCurrentSegment(fullText, sourceId, speakerId, !data.cumulative && Boolean(data.utterances?.length));
+  if (data.utterances?.at(-1)?.definite) segmentManager.finalizeCurrentSegment(sourceId);
 });
 
 electronAPI.onStreamError((data) => {
   const msg = typeof data === 'string' ? data : data.message;
-  elements.statusText.textContent = `错误: ${msg}`;
+  recorder.reportStreamError(data.sourceId || 'default', msg);
 });
 
 // --- 快捷键 ---
@@ -202,4 +227,4 @@ settings.refreshPDFList();
 interviewReviews.refreshReviewSessions();
 segmentManager.render();
 
-initWorkspace({ elements, electronAPI, recorder, aiChat });
+const workspace = initWorkspace({ elements, electronAPI, recorder, aiChat });

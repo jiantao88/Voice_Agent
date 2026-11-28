@@ -23,6 +23,8 @@ describe('InterviewSessionStore', () => {
     store.recordSegment({ id: 1, source: 'system', text: 'Redis 为什么快？', finalized: false });
     store.recordSegment({ id: 1, source: 'system', text: 'Redis 为什么快？', finalized: true });
     store.recordSegment({ id: 2, source: 'mic', text: '因为是内存。', finalized: true });
+    store.recordSegment({ id: 3, source: 'mic', text: 'Redis 为什么快？', finalized: true });
+    store.recordSegment({ id: 3, source: 'mic', text: 'Redis 为什么快？', action: 'remove' });
     store.recordAIInteraction({ question: 'Redis 为什么快？', answer: '可从内存、IO 多路复用、数据结构回答。' });
 
     const ended = store.endSession(session.id, {
@@ -66,10 +68,32 @@ describe('InterviewSessionStore', () => {
       knowledgeCount: 1,
     });
 
-    expect(store.listSessions()).toHaveLength(1);
-    expect(store.listSessions()[0].id).toBe(useful.id);
+    const talked = store.startSession({ position: 'frontend' });
+    store.recordSegment({ id: 1, source: 'mic', text: '我先说一下今天的结论。', finalized: true });
+    store.endSession(talked.id, {
+      review: {
+        summary: { totalQuestions: 0, weakQuestionCount: 0 },
+      },
+      knowledgeCount: 0,
+    });
+
+    const before = store.listSessions()[0];
+    expect(before.id).toBe(talked.id);
+    expect(before.summaryHeadline).toBe('');
+    const endedAt = store.getSession(talked.id).endedAt;
+    const next = store.startSession();
+    store.saveConversationSummary(talked.id, { headline: '对方谈到开局，我回应了引援', points: ['我：先说结论'] });
+    const reloaded = new InterviewSessionStore({ storePath: store.storePath });
+    expect(reloaded.getActiveSession().id).toBe(next.id);
+    expect(reloaded.getSession(talked.id).endedAt).toBe(endedAt);
+    expect(reloaded.listSessions()[0].summaryHeadline).toContain('开局');
+
+    const listed = store.listSessions();
+    expect(listed.map(item => item.id)).toEqual([talked.id, useful.id]);
+    expect(listed[0].summaryHeadline).toContain('开局');
+    expect(store.getSession(talked.id).title).toContain('开局');
 
     store.discardSession(useful.id);
-    expect(store.listSessions()).toHaveLength(0);
+    expect(store.listSessions().map(item => item.id)).toEqual([talked.id]);
   });
 });

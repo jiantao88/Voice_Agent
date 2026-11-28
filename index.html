@@ -3,21 +3,19 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" /><title>语音助手</title>
-    <link rel="stylesheet" href="/src/index.css" />
   </head>
   <body>
     <div class="app">
       <aside class="app-nav" aria-label="主导航">
-        <div class="app-brand"><span class="voice-mark" aria-hidden="true">ıΙı</span> 语音助手</div>
-        <div class="nav-caption">你的对话伙伴</div>
+        <div class="app-brand"><span class="voice-mark" aria-hidden="true"></span> 语音助手</div>
         <button class="nav-item active" id="navLive" aria-label="实时会话" title="实时会话"><span aria-hidden="true">◉</span><span>实时会话</span></button>
         <button class="nav-item" id="navKnowledge" aria-label="知识库" title="知识库"><span aria-hidden="true">▤</span><span>知识库</span></button>
-        <button class="nav-item" id="navHistory" aria-label="历史记录" title="历史记录"><span aria-hidden="true">◷</span><span>历史记录</span></button>
-        <div class="nav-bottom"><p>认真倾听。<br>从容作答。</p><button class="nav-item" id="settingsBtn" aria-label="设置" title="设置"><span aria-hidden="true">⚙</span><span>设置</span></button></div>
+        <button class="nav-item" id="navHistory" aria-label="会话报告与历史记录" title="会话报告与历史记录"><span aria-hidden="true">◷</span><span>会话报告</span></button>
+        <div class="nav-bottom"><button class="nav-item" id="settingsBtn" aria-label="设置" title="设置"><span aria-hidden="true">⚙</span><span>设置</span></button></div>
       </aside>
       <header class="header">
-        <div class="header-left"><div class="eyebrow">实时语音 · AI 辅助</div><h1 class="logo" id="sessionTitle">让每次表达，更从容。</h1></div>
-        <div class="header-right"><span class="session-state" id="sessionState">准备就绪</span><button class="small-btn" id="floatBtn">↗ 悬浮模式</button></div>
+        <div class="header-left"><h1 class="logo" id="sessionTitle">面试会话</h1></div>
+        <div class="header-right"><div class="session-clock"><span class="session-state" id="sessionState">准备就绪</span><time id="sessionTimer">00:00</time></div><button class="small-btn" id="floatBtn">↗ 悬浮模式</button></div>
       </header>
       <div class="workspace-toolbar">
         <div class="view-switch" aria-label="工作区视图"><button id="focusViewBtn" class="active" aria-pressed="true">专注回答</button><button id="materialViewBtn" aria-pressed="false">材料协同</button></div>
@@ -25,9 +23,18 @@
       </div>
       <!-- 设置面板 -->
       <div class="settings-panel hidden" id="settingsPanel" aria-labelledby="settingsTitle">
-        <h2 class="settings-title" id="settingsTitle">设置</h2><div class="mode-switch"><button class="mode-btn active" id="modeCandidateBtn" aria-pressed="true">回答辅助</button><button class="mode-btn" id="modeInterviewerBtn" aria-pressed="false">面试官工具</button></div>
+        <h2 class="settings-title" id="settingsTitle">设置</h2>
+        <fieldset class="appearance-setting">
+          <legend>外观主题</legend>
+          <div class="theme-options">
+            <label><input type="radio" name="theme" value="light"><span>浅色</span></label>
+            <label><input type="radio" name="theme" value="dark"><span>深色</span></label>
+          </div>
+          <p class="theme-error" role="status" hidden>外观设置保存失败，请重试。</p>
+        </fieldset>
+        <div class="mode-switch"><button class="mode-btn active" id="modeCandidateBtn" aria-pressed="true">回答辅助</button><button class="mode-btn" id="modeInterviewerBtn" aria-pressed="false">面试官工具</button></div>
         <div class="setting-item">
-          <label>识别语言</label>
+          <label for="langSelect">识别语言</label>
           <select id="langSelect">
             <option value="zh">中文</option>
             <option value="en">English</option>
@@ -35,16 +42,11 @@
           </select>
         </div>
         <div class="setting-item">
-          <label>音频输入设备</label>
+          <label for="audioDeviceSelect">音频输入设备</label>
           <select id="audioDeviceSelect"><option value="">默认设备</option></select>
         </div>
-        <div class="setting-item toggle-item">
-          <label for="systemAudioToggle">捕获系统音频（对方声音）</label>
-          <input type="checkbox" id="systemAudioToggle" />
-        </div>
-        <div class="setting-hint">开启后可识别视频通话中对方的声音，首次使用需授权屏幕录制权限</div>
         <div class="setting-item">
-          <label>语音识别引擎</label>
+          <label for="asrEngineSelect">语音识别引擎</label>
           <select id="asrEngineSelect">
             <option value="doubao">云端识别（豆包，技术词更准）</option>
             <option value="local">本地识别（Paraformer，离线更快）</option>
@@ -65,28 +67,7 @@
 
       <!-- 主内容：双栏布局 -->
       <main class="main-content">
-        <!-- 左侧：转写 + 知识库 -->
-        <div class="panel panel-left">
-          <div class="panel-section transcript-section">
-            <div class="section-header">
-              <h2>实时转写</h2>
-              <div class="transcript-actions">
-                <button class="small-btn" id="clearTranscriptBtn">清空</button>
-              </div>
-            </div>
-            <div class="transcript-area" id="transcriptArea">
-              <div class="empty-state compact">
-                <div class="empty-title">等待语音输入</div>
-                <div class="empty-copy">开始录音后，转写内容会按段落出现在这里。</div>
-              </div>
-            </div>
-<button class="small-btn back-latest hidden" id="backLatestBtn">回到最新 ↓</button>
-          </div>
-
-
-        </div>
-
-        <!-- 右侧：AI 回答 + 历史 -->
+        <!-- 回答阅读区 -->
         <div class="panel panel-right">
           <!-- 面试者模式：AI 回答 -->
           <div class="panel-section ai-section" id="candidatePanel">
@@ -95,10 +76,11 @@
               <button class="small-btn" id="triggerAIBtn">生成回答</button>
             </div>
             <div class="ai-question" id="aiQuestion"></div>
+            <p class="generation-progress" id="candidateProgress"></p>
             <div class="ai-response" id="aiResponse" aria-live="polite" aria-busy="false">
               <div class="empty-state">
-                <div class="empty-title">听清问题，再从容回答。</div>
-                <div class="empty-copy">开始会话后，AI 会把听到的问题整理成简短回答。你也可以选中一段转写，手动生成。</div>
+                <div class="empty-title">等待提问</div>
+                <div class="empty-copy">开始会话后，回答会随问题显示在这里。也可以选中一段转写，手动生成回答。</div>
               </div>
             </div>
             <div class="answer-actions"><button class="small-btn primary hidden" id="acceptAnswerBtn">查看新回答</button><button class="small-btn" id="answerDetailBtn" aria-expanded="false">展开全文</button><button class="small-btn" id="rephraseBtn">换个说法</button><button class="small-btn" id="copyAnswerBtn">复制回答</button><span id="answerActionStatus" role="status"></span></div>
@@ -134,6 +116,7 @@
                 <button class="small-btn" id="evaluateAnswerBtn">评估回答</button>
               </div>
             </div>
+            <p class="generation-progress" id="interviewerProgress"></p>
             <div class="ai-response" id="interviewerResponse" aria-live="polite" aria-busy="false">
               <div class="empty-state">
                 <div class="empty-title">面试官分析会显示在这里</div>
@@ -144,7 +127,39 @@
 
 
         </div>
-        <aside class="material-panel hidden" id="materialPanel" aria-label="相关材料"><div class="material-heading"><div><span class="eyebrow">有据可查</span><h2>相关材料</h2></div><button class="small-btn" id="closeMaterials" aria-label="关闭材料侧栏">×</button></div><div id="materialSources"><p class="material-empty">回答引用的材料会显示在这里。也可以从下方打开已上传的文档。</p></div><div id="materialPreview" class="material-preview hidden"></div>          <div class="panel-section pdf-section">
+        <!-- 音频通道和实时转写 -->
+        <div class="panel panel-left">
+          <div class="panel-section transcript-section">
+            <div class="section-header">
+              <h2>实时转写</h2>
+              <div class="transcript-actions">
+                <button class="small-btn" id="clearTranscriptBtn">清空</button>
+              </div>
+            </div>
+            <div class="source-strip" aria-label="音频来源">
+              <div class="source-channel">
+                <span class="source-name">我 <small>麦克风</small></span>
+                <meter id="micLevel" aria-label="麦克风音量" min="0" max="1" value="0"></meter>
+              </div>
+              <div class="source-channel">
+                <label class="source-name" for="systemAudioToggle">对方 <small id="systemChannelState">系统声音</small>
+                  <input type="checkbox" id="systemAudioToggle" checked title="同时转写电脑播放的声音" />
+                </label>
+                <meter id="systemLevel" aria-label="系统音量" min="0" max="1" value="0"></meter>
+              </div>
+            </div>
+            <div class="transcript-area" id="transcriptArea">
+              <div class="empty-state compact">
+                <div class="empty-title">等待会话开始</div>
+                <div class="empty-copy">开启系统声音后，双方的发言会分别显示在这里。</div>
+              </div>
+            </div>
+<button class="small-btn back-latest hidden" id="backLatestBtn">回到最新 ↓</button>
+          </div>
+
+
+        </div>
+        <aside class="material-panel hidden" id="materialPanel" aria-label="相关材料"><div class="material-heading"><div><h2>相关材料</h2></div><button class="small-btn" id="closeMaterials" aria-label="关闭材料侧栏">×</button></div><div id="materialSources"><p class="material-empty">回答引用的材料会显示在这里。也可以从下方打开已上传的文档。</p></div><div id="materialPreview" class="material-preview hidden"></div>          <div class="panel-section pdf-section">
             <div class="section-header">
               <h2>知识库</h2>
               <div class="kb-header-actions">
@@ -169,16 +184,28 @@
             <div class="pdf-status" id="pdfStatus" aria-live="polite"></div>
           </div></aside>
       </main>
-      <footer class="session-footer"><div class="audio-summary"><span class="audio-bars" aria-hidden="true">▂ ▅ ▃ ▇ ▂</span><span id="audioSourceLabel">麦克风</span><span id="sessionTimer">00:00</span></div><div class="record-controls"><button class="record-btn" id="recordBtn"><span class="record-icon" id="recordIcon"></span><span id="recordLabel">开始会话</span></button><button class="small-btn" id="pauseBtn" disabled>暂停</button><label class="auto-answer-label">自动回答<input type="checkbox" id="autoAnswerToggle" checked /></label></div><span class="record-status" id="statusText" role="status">选择音频来源，开始你的下一场对话。</span></footer>
+      <footer class="session-footer">
+        <div class="audio-summary">
+          <strong id="audioSourceLabel">系统音频 + 麦克风</strong>
+          <span class="record-status" id="statusText" role="status">选择音频来源后即可开始会话。</span>
+        </div>
+        <div class="record-controls">
+          <label class="auto-answer-label">自动回答<input type="checkbox" id="autoAnswerToggle" checked /></label>
+          <button class="small-btn" id="pauseBtn" disabled>暂停</button>
+          <button class="record-btn" id="recordBtn"><span class="record-icon" id="recordIcon"></span><span id="recordLabel">开始会话</span></button>
+        </div>
+      </footer>
 
-<section id="historyPage" class="history-page hidden" aria-labelledby="historyPageTitle"><header class="history-page-header"><div><div class="eyebrow">回看与复盘</div><h1 id="historyPageTitle" tabindex="-1">历史记录</h1><p>回看最近的回答，整理每次对话的收获。</p></div><button id="historyBackBtn" class="small-btn">← 返回会话</button></header>          <!-- 辅助记录 -->
+<section id="historyPage" class="history-page hidden" aria-labelledby="historyPageTitle">
+          <header class="history-page-header"><h1 id="historyPageTitle" tabindex="-1">会话报告</h1><button id="historyBackBtn" class="small-btn">返回实时会话</button></header>
+          <!-- 辅助记录 -->
           <div class="panel-section support-section" id="supportSection" aria-labelledby="supportTitle">
             <div class="section-header support-header">
               <h2 id="supportTitle">已保存的记录</h2>
               <div class="support-header-actions">
                 <div class="support-tabs" role="tablist" aria-label="辅助记录">
-                  <button class="support-tab active" id="supportHistoryTab" type="button" role="tab" aria-selected="true" aria-controls="supportHistoryPanel">对话</button>
-                  <button class="support-tab" id="supportReviewTab" type="button" role="tab" aria-selected="false" aria-controls="supportReviewPanel">复盘</button>
+                  <button class="support-tab active" id="supportHistoryTab" type="button" role="tab" aria-selected="true" aria-controls="supportHistoryPanel">历史回答</button>
+                  <button class="support-tab" id="supportReviewTab" type="button" role="tab" aria-selected="false" aria-controls="supportReviewPanel">会话报告</button>
                 </div>
 
               </div>
@@ -192,19 +219,31 @@
             </div>
             <div class="support-panel hidden" id="supportReviewPanel" role="tabpanel" aria-labelledby="supportReviewTab">
               <div class="support-panel-header">
-                <span>历史面试</span>
+                <span>已结束的会话</span>
                 <button class="small-btn" id="reviewRefreshBtn">刷新</button>
               </div>
               <div class="review-session-list" id="reviewSessionList"></div>
-              <div class="review-detail-panel hidden" id="reviewDetailPanel">
-                <div class="review-detail-header">
-                  <h3 id="reviewDetailTitle">面试复盘</h3>
-                  <button class="small-btn" id="reviewDetailClose">收起</button>
-                </div>
-                <div class="review-detail-content" id="reviewDetailContent"></div>
-              </div>
             </div>
-          </div></section>
+          </div>
+      </section>
+      <section class="report-page hidden" id="reviewDetailPanel" aria-labelledby="reviewDetailTitle">
+        <header class="report-toolbar">
+          <button class="small-btn" id="reviewDetailClose" type="button">‹ 会话报告</button>
+          <button class="small-btn" id="reportLiveBtn" type="button">返回实时会话</button>
+        </header>
+        <div class="report-scroll">
+          <article class="report-document">
+            <h1 id="reviewDetailTitle" tabindex="-1"></h1>
+            <p class="report-meta" id="reportMeta"></p>
+            <nav class="report-tabs" aria-label="报告内容">
+              <button type="button" data-report-tab="summary" aria-pressed="true">会话摘要</button>
+              <button type="button" data-report-tab="transcript" aria-pressed="false">对话回顾</button>
+              <button type="button" data-report-tab="review" aria-pressed="false">面试复盘</button>
+            </nav>
+            <div id="reviewDetailContent"></div>
+          </article>
+        </div>
+      </section>
       <!-- 知识库管理全屏页面 -->
       <div class="kb-fullpage hidden" id="kbFullpage">
         <div class="kb-fullpage-header">

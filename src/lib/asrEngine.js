@@ -12,7 +12,6 @@ import { normalizeASRResult } from './asrTextNormalizer.js';
 const DOUBAO_CONFIG = {
   resourceId: 'volc.seedasr.sauc.duration',
   wsUrl: 'wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async',
-  get apiKey() { return process.env.DOUBAO_API_KEY; },
 };
 
 const DEFAULT_DOUBAO_HOTWORDS = [
@@ -120,6 +119,8 @@ export function mapDoubaoUtterance(utterance = {}) {
   return {
     text: utterance.text || '',
     definite: Boolean(utterance.definite),
+    ...(Number.isFinite(utterance.start_time) && Number.isFinite(utterance.end_time)
+      ? { startMs: utterance.start_time, endMs: utterance.end_time } : {}),
     speaker: speaker === undefined || speaker === null || speaker === '' ? null : String(speaker),
   };
 }
@@ -193,11 +194,15 @@ function parseServerResponse(data) {
 const instances = new Map();
 
 function startDoubao(lang, onResult, onError, options = {}) {
+  const apiKey = process.env.DOUBAO_API_KEY?.trim();
+  if (!apiKey) {
+    throw new Error('缺少豆包密钥 DOUBAO_API_KEY。请在 .env 中配置后重启应用，或在设置中切换为本地识别。');
+  }
   return new Promise((resolve, reject) => {
     const connectId = crypto.randomUUID();
     const ws = new WebSocket(DOUBAO_CONFIG.wsUrl, {
       headers: {
-        'X-Api-Key': DOUBAO_CONFIG.apiKey,
+        'X-Api-Key': apiKey,
         'X-Api-Resource-Id': DOUBAO_CONFIG.resourceId,
         'X-Api-Connect-Id': connectId,
       },
@@ -236,6 +241,7 @@ function startDoubao(lang, onResult, onError, options = {}) {
           }
           onResult?.(normalizeASRResult(asrResult));
         }
+        if (parsed.isLast) ws.close();
       }
     });
 
@@ -272,12 +278,14 @@ function feedAudioDoubao(ws, chunkCount, pcmDataInt16, isLast) {
 
 function stopDoubao(ws) {
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
-  ws.send(buildAudioPacket(Buffer.alloc(0), true));
-  setTimeout(() => {
-    if (ws.readyState === WebSocket.OPEN) {
-      ws.close();
-    }
-  }, 2000);
+  return new Promise(resolve => {
+    const timeout = setTimeout(() => ws.terminate(), 2000);
+    ws.once('close', () => {
+      clearTimeout(timeout);
+      resolve();
+    });
+    ws.send(buildAudioPacket(Buffer.alloc(0), true));
+  });
 }
 
 // ============================================================
@@ -318,11 +326,10 @@ export function stopASR(sourceId = 'default') {
 
   console.log(`[ASR] Stopping engine: ${inst.engine} (source: ${sourceId})`);
 
+  instances.delete(sourceId);
   if (inst.engine === 'local') {
     stopLocal(inst.local);
   } else {
-    stopDoubao(inst.ws);
+    return stopDoubao(inst.ws);
   }
-
-  instances.delete(sourceId);
 }

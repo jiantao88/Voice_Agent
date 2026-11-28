@@ -10,7 +10,7 @@
     "package": "electron-forge package",
     "make": "electron-forge make",
     "publish": "electron-forge publish",
-    "test": "vitest run",
+    "test": "node scripts/run-tests.cjs",
     "lint": "echo \"No linting configured\""
   },
   "keywords": [],
@@ -47,5 +47,8 @@
     "sherpa-onnx-node": "^1.12.40",
     "sqlite-vec": "^0.1.9",
     "ws": "^8.20.0"
+  },
+  "optionalDependencies": {
+    "audiotee": "0.0.7"
   }
 }

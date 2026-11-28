@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSegmentManager, projectCumulativeUtterances } from '../src/renderer/segmentManager.js';
 
 function createElement(tagName) {
@@ -171,6 +171,89 @@ describe('createSegmentManager speaker turns', () => {
       'candidate',
       'interviewer',
     ]);
+  });
+
+  it.each(['mic', 'system'])('removes both video duplicates when %s arrives first', first => {
+    vi.useFakeTimers();
+    try {
+      const { manager, transcriptArea, events } = createManager();
+      manager.beginDualCapture();
+      const turns = {
+        system: ['北京市的市委书记还要重要啊。', '也就在这个期间，呃，陈吉宁呢，国际调'],
+        mic: ['已经是个市委书记还要重要啊。', '也就在这个期间，呃，陈吉宁呢，国际'],
+      };
+      const order = [first, first === 'mic' ? 'system' : 'mic'];
+      for (let count = 1; count <= 2; count++) {
+        for (const source of order) {
+          manager.applyCumulativeUtterances(turns[source].slice(0, count).map((text, index) => ({
+            text, definite: true, startMs: index * 3000, endMs: index * 3000 + 1500,
+          })), source);
+          vi.advanceTimersByTime(350);
+        }
+        vi.advanceTimersByTime(2400);
+      }
+      manager.endDualCapture();
+      expect(visibleSegments(transcriptArea)).toEqual(turns.system.map(text => ({ speaker: '面试官', text })));
+      expect(events.filter(e => e.source === 'mic')).toHaveLength(0);
+      expect(manager.getSelectedText()).toBe(turns.system[1]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('retracts a late echo from the review and restores a revised mic turn', () => {
+    vi.useFakeTimers();
+    try {
+      const { manager, transcriptArea, events } = createManager();
+      const result = text => [{ text, definite: true, startMs: 100, endMs: 1600 }];
+      manager.beginDualCapture();
+      manager.applyCumulativeUtterances(result('现在来讲这个问题'), 'mic');
+      vi.advanceTimersByTime(2000);
+      expect(visibleSegments(transcriptArea)).toHaveLength(1);
+      manager.applyCumulativeUtterances(result('现在来讲这个问题。'), 'system');
+      expect(visibleSegments(transcriptArea).map(s => s.speaker)).toEqual(['面试官']);
+      expect(events.filter(e => e.action === 'remove')).toHaveLength(1);
+      manager.applyCumulativeUtterances(result('我想补充一个不同的角度'), 'mic');
+      manager.endDualCapture();
+      expect(visibleSegments(transcriptArea).map(s => s.speaker)).toEqual(['我', '面试官']);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps a later repetition and drains an independent local microphone turn on stop', () => {
+    const { manager, transcriptArea } = createManager();
+    manager.beginDualCapture();
+    const text = '我们从这个问题开始';
+    manager.applyCumulativeUtterances([{ text, startMs: 0, endMs: 900, definite: true }], 'system');
+    manager.applyCumulativeUtterances([{ text, startMs: 1200, endMs: 2200, definite: true }], 'mic');
+    manager.endDualCapture();
+    manager.beginSource('mic');
+    manager.beginDualCapture();
+    manager.updateCurrentSegment('我的声音仍然可以听到', 'mic', null, true);
+    manager.finalizeCurrentSegment('mic');
+    manager.endDualCapture();
+    expect(visibleSegments(transcriptArea).map(s => s.text)).toEqual([text, text, '我的声音仍然可以听到']);
+  });
+
+  it('orders independent sources by first transcript and starts fresh bindings each session', () => {
+    const { manager, transcriptArea } = createManager();
+    for (const source of ['mic', 'system']) manager.beginSource(source);
+    const final = text => [{ text, definite: true, speaker: '0' }];
+    manager.applyCumulativeUtterances(final('第一个问题'), 'system');
+    manager.applyCumulativeUtterances(final('我的回答'), 'mic');
+    manager.beginSource('system');
+    manager.applyCumulativeUtterances(final('下一场的问题'), 'system');
+    expect(visibleSegments(transcriptArea)).toEqual([
+      { speaker: '面试官', text: '第一个问题' },
+      { speaker: '我', text: '我的回答' },
+      { speaker: '面试官', text: '下一场的问题' },
+    ]);
+  });
+
+  it('keeps the beginning of independent local ASR utterances after a final result', () => {
+    const { manager, transcriptArea } = createManager();
+    manager.beginSource('mic');
+    manager.updateCurrentSegment('第一句', 'mic', null, true);
+    manager.finalizeCurrentSegment('mic');
+    manager.updateCurrentSegment('第二句话比较长', 'mic', null, true);
+    expect(visibleSegments(transcriptArea).map(s => s.text)).toEqual(['第一句', '第二句话比较长']);
   });
 
   it('keeps system audio labeled as the interviewer when the only cluster id is 0', () => {

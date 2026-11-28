@@ -1,0 +1,109 @@
+/* The answer is the primary reading column. Audio and references stay alongside it. */
+:root { --nav-width: 184px; --gutter: clamp(18px, 2vw, 34px); --panel-radius: 14px; }
+.app { grid-template-rows: 82px 50px minmax(0, 1fr) auto; }
+.app-nav { padding: 42px 12px 16px; gap: 5px; }
+.app-brand { gap: 8px; font-size: 16px; margin-bottom: 28px; }
+.app-brand .voice-mark { width: 36px; height: 36px; }
+.nav-item { min-height: 38px; border-radius: 9px; }
+.nav-item.active { background: var(--answer); border-color: transparent; color: var(--accent); }
+.app > .header { padding: 0 var(--gutter); border: 0; }
+.logo, .history-page-header h1, .kb-fullpage-title { font-size: 26px; font-weight: 650; letter-spacing: -.8px; }
+.session-clock { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }
+.session-clock time { border-left: 1px solid var(--line); padding-left: 10px; font-variant-numeric: tabular-nums; }
+.workspace-toolbar { margin: 0 var(--gutter); border: 0; }
+.view-switch, .report-tabs {
+  width: fit-content; height: auto; display: inline-flex; align-items: center; gap: 3px;
+  padding: 3px; background: var(--inset); border: 1px solid var(--line); border-radius: 9px;
+}
+.view-switch button, .report-tabs button { min-height: 29px; border: 0; border-radius: 6px; padding: 5px 12px; font-size: 13px; }
+.view-switch button.active, .report-tabs button[aria-pressed=true] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 3px #0002; }
+.main-content, body[data-view=materials] .main-content {
+  grid-template-areas: "answer transcript"; grid-template-columns: minmax(0, 1.85fr) minmax(270px, 1fr);
+  margin: 12px var(--gutter) 18px; gap: 12px;
+}
+body[data-view=materials] .main-content { grid-template-areas: "answer transcript materials"; grid-template-columns: minmax(0, 1.5fr) minmax(225px, 1fr) minmax(230px, 1fr); }
+.main-content > :is(.panel, .material-panel) {
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--panel-radius); min-height: 0;
+}
+.main-content .panel-right { grid-area: answer; padding: 20px clamp(16px, 1.8vw, 30px) 12px; }
+.main-content .panel-left, body[data-view=materials] .panel-left { grid-area: transcript; padding: 16px; }
+.main-content .material-panel { grid-area: materials; padding: 16px; }
+.main-content .section-header, .main-content .material-heading {
+  margin-bottom: 14px; min-height: 34px; gap: 6px;
+}
+.panel-right .section-header h2 { font-size: 18px; letter-spacing: -.4px; }
+.panel-right .section-header { border-bottom: 1px solid var(--line); padding-bottom: 14px; }
+.main-content .ai-section .ai-response, .main-content .ai-response {
+  font-size: clamp(16px, 1.25vw, 20px); line-height: 1.8; min-height: 0; padding: 4px 0 12px;
+}
+.main-content .ai-question:not(:empty) {
+  color: var(--ink); background: var(--answer); padding: 14px 16px; border-radius: 8px;
+  margin: 0 0 12px; font-size: 18px; max-height: 30%; overflow: auto;
+}
+.ai-question::before { color: var(--accent); font-weight: 600; margin-bottom: 4px; }
+#aiResponse:has(> .empty-state) { display: grid; place-items: center; }
+#aiResponse > .empty-state { align-items: center; text-align: center; gap: 6px; padding: 12px; }
+#aiResponse > .empty-state::before {
+  content: ''; width: 68px; height: 68px; margin-bottom: 8px;
+  background: url('../../assets/brand-mark.png') center / contain no-repeat;
+}
+#aiResponse .empty-title { font-size: 21px; font-weight: 600; margin: 0; }
+#aiResponse .empty-copy { max-width: 28em; font-size: 13px; }
+.ai-section:has(#aiResponse > .empty-state) .answer-actions { display: none; }
+.answer-actions { margin: 8px 0 0; padding-top: 10px; border-top: 1px solid var(--line); }
+.generation-progress { flex: none; max-height: 4.5em; overflow: auto; margin: 0 0 10px; padding: 8px 12px; border-left: 3px solid var(--action); background: var(--answer); color: var(--accent); font-size: 13px; line-height: 1.5; }
+.generation-progress:empty, .main-content .ai-response.loading::after { display: none; }
+.main-content .source-strip { gap: 10px; padding: 10px; background: var(--canvas); border-radius: 8px; margin-bottom: 8px; }
+.source-channel + .source-channel { padding-left: 10px; }
+.source-channel meter { margin-top: 7px; }
+.main-content .transcript-area { background: transparent; border: 0; padding: 8px 0; }
+.transcript-area .empty-state.compact { margin-top: 8px; padding: 12px 2px; }
+.transcript-area .segment { margin-bottom: 14px; }
+.transcript-area .segment-text { border-radius: 3px 10px 10px; padding: 8px 11px; box-shadow: none; }
+.transcript-area .speaker-me .segment-text { border-radius: 10px 3px 10px 10px; box-shadow: none; }
+.material-panel .material-heading h2 { font-size: 16px; }
+.material-empty { padding-bottom: 8px; font-size: 13px; }
+.material-panel .pdf-section { padding-top: 12px; margin-top: 12px; }
+.session-footer { display: flex; flex-wrap: nowrap; background: var(--surface); padding: 14px var(--gutter); gap: 16px; }
+.audio-summary { display: grid; gap: 3px; min-width: 0; }
+.audio-summary strong { color: var(--copy); font-size: 13px; font-weight: 550; }
+.audio-summary .record-status { white-space: normal; }
+.record-controls { margin-left: auto; }
+.session-footer .record-btn { min-height: 37px; padding: 8px 16px; }
+.history-page { padding: 26px var(--gutter); }
+.history-page-header { margin-bottom: 18px; }
+.history-page .review-session-item { border-radius: 10px; }
+.report-document { max-width: 800px; }
+.report-document h1 { font-size: 27px; }
+.report-document .review-weak-item { padding: 16px 20px; }
+.report-document .review-weak-answer, .report-document .review-weak-advice { line-height: 1.7; }
+.report-document .review-weak-advice { border-left: 2px solid var(--accent); padding-left: 10px; }
+.kb-fullpage-header { padding: 18px var(--gutter); }
+.kb-main, .kb-sidebar-section { padding: 18px; }
+@media (max-width: 1250px) {
+  :root { --nav-width: 66px; }
+  .app-nav { padding-inline: 7px; }
+  .app-brand { font-size: 0; gap: 0; }
+}
+@media (min-width: 761px) and (max-width: 1100px) {
+  body[data-view=materials] .main-content {
+    grid-template-areas: "answer transcript" "answer materials";
+    grid-template-columns: minmax(0, 1.5fr) minmax(260px, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  body[data-view=materials] .panel-left { display: flex; }
+}
+@media (max-width: 760px) {
+  :root { --nav-width: 48px; --gutter: 10px; }
+  .app { grid-template-rows: 54px auto minmax(0, 1fr) auto; }
+  .app-nav { padding: 36px 3px 8px; }
+  .session-clock { gap: 0; }
+  .session-clock time { border: 0; }
+  .main-content, body[data-view=materials] .main-content, body[data-view=focus] .main-content { display: flex; flex-direction: column; overflow: auto; }
+  .main-content .panel-right, body[data-view=materials] .panel-right { display: flex; flex: 1 0 270px; }
+  body[data-view] .main-content .panel-left { display: flex; flex: 1 0 200px; padding: 12px; }
+  .main-content .material-panel { flex: 1 0 220px; }
+  .session-footer { flex-wrap: wrap; gap: 8px; }
+  .session-footer .audio-summary { display: grid; }
+  .record-controls { flex-wrap: wrap; }
+}
