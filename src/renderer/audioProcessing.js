@@ -151,3 +151,56 @@ export function createPlaybackEchoFilter() {
     },
   };
 }
+
+export function rmsOfPcm(pcm) {
+  if (!pcm?.length) return 0;
+  let sum = 0;
+  for (const sample of pcm) sum += sample * sample;
+  return Math.sqrt(sum / pcm.length) / 32768;
+}
+
+// Streaming recognizers still receive the full PCM. This only decides when a
+// cloud transcript paragraph should close, using a noise-adapted threshold.
+export function createSpeechSegmenter({
+  sampleRate = 16000,
+  minRms = 0.012,
+  minSpeechMs = 250,
+  silenceMs = 600,
+} = {}) {
+  let noise = 0.005;
+  let speechMs = 0;
+  let silenceRun = 0;
+  let armed = false;
+
+  return {
+    push(pcm) {
+      const rms = rmsOfPcm(pcm);
+      const frameMs = (pcm?.length || 0) / sampleRate * 1000;
+      const threshold = Math.max(minRms, noise * 3.2);
+      const voiced = rms > threshold;
+      if (!voiced) noise = noise * 0.95 + rms * 0.05;
+      let speechEnded = false;
+      if (voiced) {
+        speechMs += frameMs;
+        silenceRun = 0;
+        if (speechMs >= minSpeechMs) armed = true;
+      } else if (armed) {
+        silenceRun += frameMs;
+        if (silenceRun >= silenceMs) {
+          speechEnded = true;
+          armed = false;
+          speechMs = 0;
+          silenceRun = 0;
+        }
+      } else {
+        speechMs = 0;
+      }
+      return { rms, voiced, speechEnded };
+    },
+    reset() {
+      speechMs = 0;
+      silenceRun = 0;
+      armed = false;
+    },
+  };
+}

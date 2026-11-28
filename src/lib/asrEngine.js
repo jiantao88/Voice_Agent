@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import WebSocket from 'ws';
 import { startLocal, feedAudioLocal, stopLocal } from './localASR.js';
 import { normalizeASRResult } from './asrTextNormalizer.js';
+import { mergeHotwords } from './glossary.js';
 
 // ============================================================
 // 豆包流式语音识别 - 二进制协议
@@ -71,7 +72,7 @@ export function buildDoubaoRequestPayload(lang, options = {}) {
     enable_nonstream: true,
     enable_speaker_info: enableSpeakerInfo,
     context: JSON.stringify({
-      hotwords: getDoubaoHotwords().map(word => ({ word })),
+      hotwords: mergeHotwords(getDoubaoHotwords(), options.extraHotwords).map(word => ({ word })),
     }),
   };
   if (enableSpeakerInfo) {
@@ -239,7 +240,7 @@ function startDoubao(lang, onResult, onError, options = {}) {
           if (speakers.length > 0) {
             console.log(`[DOUBAO-SSD] speakers: ${speakers.join(', ')}`);
           }
-          onResult?.(normalizeASRResult(asrResult));
+          onResult?.(normalizeASRResult(asrResult, { replacements: options.replacements }));
         }
         if (parsed.isLast) ws.close();
       }
@@ -300,10 +301,15 @@ export async function startASR(settings, onResult, onError, sourceId = 'default'
   const enableSpeakerInfo = settings.enableSpeakerInfo
     ?? !(sourceId === 'mic' || sourceId === 'system');
 
+  const shared = {
+    extraHotwords: settings.extraHotwords,
+    replacements: settings.replacements,
+    enableSpeakerInfo,
+  };
   if (engine === 'local') {
-    inst.local = startLocal(settings.lang, onResult, onError);
+    inst.local = startLocal(settings.lang, onResult, onError, shared);
   } else {
-    inst.ws = await startDoubao(settings.lang, onResult, onError, { enableSpeakerInfo });
+    inst.ws = await startDoubao(settings.lang, onResult, onError, shared);
   }
 
   instances.set(sourceId, inst);
@@ -318,6 +324,43 @@ export function feedAudio(pcmData, isLast, sourceId = 'default') {
   } else {
     inst.chunkCount = feedAudioDoubao(inst.ws, inst.chunkCount, pcmData, isLast);
   }
+}
+
+export async function transcribePcmDoubao(pcm, {
+  lang = 'zh',
+  extraHotwords,
+  replacements,
+  signal,
+  onProgress,
+} = {}) {
+  const sourceId = 'retranscribe';
+  if (instances.has(sourceId)) throw new Error('正在重转写');
+  let latest = '';
+  let failed = '';
+  await startASR({
+    asrEngine: 'doubao',
+    lang,
+    extraHotwords,
+    replacements,
+    enableSpeakerInfo: false,
+  }, result => {
+    if (result?.text) latest = result.text;
+  }, message => { failed = message; }, sourceId);
+  try {
+    const size = 3200;
+    for (let offset = 0; offset < pcm.length; offset += size) {
+      if (signal?.aborted) throw new Error('已取消');
+      onProgress?.(Math.round((offset / Math.max(1, pcm.length)) * 100), '云端重转写');
+      feedAudio(pcm.subarray(offset, offset + size), false, sourceId);
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    await stopASR(sourceId);
+  } catch (error) {
+    await stopASR(sourceId);
+    throw error;
+  }
+  if (failed) throw new Error(failed);
+  return latest;
 }
 
 export function stopASR(sourceId = 'default') {

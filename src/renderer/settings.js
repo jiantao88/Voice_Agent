@@ -23,6 +23,7 @@ export function createSettings({ elements, electronAPI }) {
     handleAsrEngineChange();
     loadPositionOptions();
     switchMode(currentMode);
+    reloadGlossary().catch(error => console.warn('[glossary] 读取失败:', error.message));
   }
 
   function saveSettings() {
@@ -262,8 +263,72 @@ export function createSettings({ elements, electronAPI }) {
 
   electronAPI.onPDFStatus((msg) => { elements.pdfStatus.textContent = msg; setTimeout(() => { elements.pdfStatus.textContent = ''; }, 3000); });
 
+  const glossaryList = document.getElementById('glossaryList');
+  const glossaryForm = document.getElementById('glossaryForm');
+  const keepSessionAudio = document.getElementById('keepSessionAudio');
+  let glossary = { replacements: [] };
+
+  function renderGlossary() {
+    if (!glossaryList) return;
+    glossaryList.replaceChildren();
+    if (!glossary.replacements?.length) {
+      const empty = document.createElement('p');
+      empty.className = 'setting-hint';
+      empty.textContent = '还没有自定义术语。添加后，后续识别和热词都会使用。';
+      glossaryList.append(empty);
+      return;
+    }
+    for (const rule of glossary.replacements) {
+      const row = document.createElement('div');
+      row.className = 'glossary-row';
+      const text = document.createElement('span');
+      text.textContent = `${rule.from} → ${rule.to}`;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'small-btn';
+      remove.textContent = '删除';
+      remove.addEventListener('click', async () => {
+        const result = await electronAPI.removeGlossaryReplacement(rule.id);
+        if (result.success) {
+          glossary = result.glossary;
+          renderGlossary();
+        }
+      });
+      row.append(text, remove);
+      glossaryList.append(row);
+    }
+  }
+
+  async function reloadGlossary() {
+    const [words, prefs] = await Promise.all([
+      electronAPI.getGlossary(),
+      electronAPI.getCapturePreferences(),
+    ]);
+    if (words.success) glossary = words.glossary;
+    if (prefs.success && keepSessionAudio) keepSessionAudio.checked = prefs.preferences.keepSessionAudio !== false;
+    renderGlossary();
+  }
+
+  glossaryForm?.addEventListener('submit', async event => {
+    event.preventDefault();
+    const from = document.getElementById('glossaryFrom').value.trim();
+    const to = document.getElementById('glossaryTo').value.trim();
+    if (!from || !to) return;
+    const result = await electronAPI.addGlossaryReplacement({ from, to });
+    if (!result.success) return;
+    glossary = result.glossary;
+    document.getElementById('glossaryFrom').value = '';
+    document.getElementById('glossaryTo').value = '';
+    renderGlossary();
+  });
+  keepSessionAudio?.addEventListener('change', () => {
+    electronAPI.saveCapturePreferences({ keepSessionAudio: keepSessionAudio.checked });
+  });
+
   return {
     loadSettings,
+    reloadGlossary,
+    getKeepAudio: () => keepSessionAudio?.checked !== false,
     getCurrentMode: () => currentMode,
     getActivePosition: () => activePosition,
     switchMode,

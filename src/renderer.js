@@ -168,9 +168,59 @@ const recorder = createAudioRecorder({
   electronAPI,
   getActivePosition: () => settings.getActivePosition(),
   getCurrentMode: () => settings.getCurrentMode(),
+  getKeepAudio: () => settings.getKeepAudio(),
   onReviewComplete: (result) => {
     if (result.session) interviewReviews.showSession(result.session);
   },
+});
+
+document.getElementById('transcriptReplace')?.addEventListener('submit', async event => {
+  event.preventDefault();
+  const from = $('replaceFrom').value.trim();
+  const to = $('replaceTo').value.trim();
+  if (!from || !to) return;
+  segmentManager.replaceText(from, to);
+  if ($('replaceSaveGlossary').checked) {
+    await electronAPI.addGlossaryReplacement({ from, to });
+    settings.reloadGlossary();
+  }
+});
+
+const jobs = new Map();
+function renderJobs() {
+  const tray = $('jobTray');
+  if (!tray) return;
+  tray.replaceChildren();
+  for (const job of jobs.values()) {
+    if (job.status === 'done') continue;
+    const card = document.createElement('article');
+    card.className = 'job-card';
+    const title = document.createElement('strong');
+    title.textContent = job.label;
+    const detail = document.createElement('p');
+    detail.textContent = job.status === 'error' || job.status === 'cancelled' ? (job.error || job.message) : `${job.message || '进行中'} ${job.progress || 0}%`;
+    card.append(title, detail);
+    if (job.cancelable && job.status === 'running') {
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'small-btn';
+      cancel.textContent = '取消';
+      cancel.addEventListener('click', () => electronAPI.cancelJob(job.id));
+      card.append(cancel);
+    }
+    tray.append(card);
+  }
+}
+electronAPI.onJobUpdate(job => {
+  jobs.set(job.id, job);
+  renderJobs();
+});
+
+document.getElementById('importAudioBtn')?.addEventListener('click', async () => {
+  const result = await electronAPI.importAudioSession();
+  if (result.success && result.session) interviewReviews.showSession(result.session);
+  else if (!result.canceled && result.error) $('statusText').textContent = result.error;
+  interviewReviews.refreshReviewSessions();
 });
 
 // --- IPC: 流式识别结果 ---

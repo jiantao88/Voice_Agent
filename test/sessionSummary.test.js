@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildLocalSessionSummary,
+  buildSessionSummaryMessages,
   parseSessionSummary,
   resolveSessionSummary,
+  summarySections,
 } from '../src/lib/sessionSummary.js';
 
 const segments = [
@@ -32,5 +34,12 @@ describe('session summary', () => {
 
     expect(resolveSessionSummary('不是 JSON', segments).source).toBe('local');
     expect(resolveSessionSummary('{"headline":""}', segments).points.length).toBeGreaterThan(0);
+  });
+
+  it('keeps template sections and falls back to the legacy fields', () => {
+    const parsed = parseSessionSummary('{"headline":"算法面复盘","templateId":"interview-algorithm","sections":[{"key":"stuck","title":"卡壳点","items":["边界没讲清"]}]}');
+    expect(summarySections(parsed).map(section => section.title)).toEqual(['卡壳点']);
+    expect(buildSessionSummaryMessages(segments, 'interview', 'interview-algorithm')[0].content).toContain('算法面');
+    expect(summarySections({ points: ['旧要点'], source: 'model' })[0].title).toBe('讨论要点');
   });
 });

@@ -96,4 +96,24 @@ describe('InterviewSessionStore', () => {
     store.discardSession(useful.id);
     expect(store.listSessions().map(item => item.id)).toEqual([talked.id]);
   });
+
+  it('recovers an unfinished session without dropping its transcript', () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'vtt-interview-sessions-'));
+    cleanup.push(dir);
+    const storePath = path.join(dir, 'sessions.db');
+    const store = new InterviewSessionStore({ storePath });
+    const session = store.startSession({ position: 'frontend', scene: 'interview' });
+    store.recordSegment({ id: 's1', source: 'mic', text: '夏帕 onnx', finalized: true });
+    store.noteTracks(session.id, { mic: { filePath: '/tmp/mic.pcm', sampleRate: 16000, bytes: 4, durationMs: 1000 } });
+
+    const reloaded = new InterviewSessionStore({ storePath });
+    expect(reloaded.getActiveSession()?.id).toBe(session.id);
+    const recovered = reloaded.recoverInterrupted();
+    expect(recovered).toHaveLength(1);
+    expect(reloaded.getActiveSession()).toBeNull();
+    expect(reloaded.getSession(session.id).segments[0].text).toBe('夏帕 onnx');
+    expect(reloaded.getSession(session.id).tracks.mic.durationMs).toBe(1000);
+    expect(reloaded.replaceText(session.id, { from: '夏帕', to: 'sherpa' }).count).toBe(1);
+    expect(reloaded.getSession(session.id).segments[0].text).toContain('sherpa');
+  });
 });

@@ -1,3 +1,6 @@
+import { SUMMARY_TEMPLATES, defaultTemplateId } from '../lib/summaryTemplates.js';
+import { summarySections } from '../lib/sessionSummary.js';
+
 function escapeHTML(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -88,32 +91,43 @@ function reportSection(title, items, emptyText) {
   return `<section class="report-section"><h2>${title}</h2>${body}</section>`;
 }
 
+function templateOptions(scene, selected) {
+  const chosen = selected || defaultTemplateId(scene);
+  return SUMMARY_TEMPLATES.map(template => `<option value="${escapeHTML(template.id)}"${template.id === chosen ? ' selected' : ''}>${escapeHTML(template.name)}</option>`).join('');
+}
+
 export function buildReportSummaryHTML(session, pending = false, error = '') {
   const summary = session.review?.conversationSummary;
+  const templatePicker = `<label class="report-template">复盘模板 <select data-summary-template>${templateOptions(session.scene, summary?.templateId)}</select></label>`;
   if (!summary?.headline) {
     const canGenerate = session.segments?.some(turn => turn.text?.trim().length >= 2);
     return `<section class="report-section"><h2>会话摘要</h2>
       <p role="status">${escapeHTML(error || (canGenerate ? '转写已保存，可根据本场对话生成总结。' : '此会话没有可总结的转写。'))}</p>
-      ${canGenerate ? `<button class="report-generate" type="button" data-generate-summary ${pending ? 'disabled' : ''}>${pending ? '正在生成…' : '生成总结'}</button>` : ''}
+      ${canGenerate ? `${templatePicker}<button class="report-generate" type="button" data-generate-summary ${pending ? 'disabled' : ''}>${pending ? '正在生成…' : '生成总结'}</button>` : ''}
     </section>`;
   }
-  const sections = [reportSection(summary.source === 'local' ? '转写摘录' : '讨论要点', summary.points, '暂无讨论要点。')];
-  for (const [field, title, empty] of [
-    ['decisions', '已达成的决定', '本次对话未提及明确决定。'],
-    ['actions', '待办事项', '本次对话未提及待办事项。'],
-    ['openQuestions', '待讨论问题', '本次对话未留下待讨论的问题。'],
-  ]) {
-    if (Array.isArray(summary[field])) sections.push(reportSection(title, summary[field], empty));
-  }
+  const sections = summarySections(summary).map(section => reportSection(section.title, section.items, '暂无内容。'));
+  if (error) sections.unshift(`<p role="status">${escapeHTML(error)}</p>`);
+  sections.push(`<div class="report-tools">${templatePicker}<button class="small-btn" type="button" data-regenerate-summary ${pending ? 'disabled' : ''}>换模板重写</button></div>`);
   return sections.join('');
 }
 
-function transcriptHTML(segments = []) {
+function transcriptHTML(session = {}) {
+  const segments = session.segments || [];
   const turns = segments.filter(segment => segment.text?.trim());
-  if (!turns.length) return '<p class="report-muted">此会话没有保存转写。</p>';
-  return turns.map(turn => {
+  const hasAudio = Boolean(session.tracks?.mic?.filePath || session.tracks?.system?.filePath || session.tracks?.mic?.wavPath || session.tracks?.system?.wavPath);
+  const tools = `<div class="report-tools">
+      <button class="small-btn" type="button" data-retranscribe="local" ${hasAudio ? '' : 'disabled'}>用本地模型补转</button>
+      <button class="small-btn" type="button" data-retranscribe="doubao" ${hasAudio ? '' : 'disabled'}>用豆包重转整场</button>
+      <input data-replace-from placeholder="查找，如 夏帕">
+      <input data-replace-to placeholder="替换为，如 sherpa">
+      <button class="small-btn" type="button" data-replace-saved>替换已保存转写</button>
+    </div>`;
+  if (!turns.length) return `${tools}<p class="report-muted">此会话没有保存转写。</p>`;
+  return tools + turns.map(turn => {
     const speaker = turn.speaker === 'interviewer' || turn.source === 'system' ? '对方' : '我';
     return `<div class="report-turn"><strong>${speaker}</strong> <time>${escapeHTML(turn.timestamp)}</time>
+      ${hasAudio ? `<button class="small-btn" type="button" data-retranscribe-segment="${escapeHTML(turn.id)}" data-source="${escapeHTML(turn.source || '')}">重转这段</button>` : ''}
       <p>${escapeHTML(turn.text)}</p></div>`;
   }).join('');
 }
@@ -165,7 +179,7 @@ export function createInterviewReviews({ elements, electronAPI, showReport }) {
       button.setAttribute('aria-pressed', String(button.dataset.reportTab === tab));
     }
     if (tab === 'summary') reviewDetailContent.innerHTML = buildReportSummaryHTML(selected, pending.has(selected.id), errors.get(selected.id));
-    else if (tab === 'transcript') reviewDetailContent.innerHTML = transcriptHTML(selected.segments);
+    else if (tab === 'transcript') reviewDetailContent.innerHTML = transcriptHTML(selected);
     else reviewDetailContent.innerHTML = buildReviewDetailHTML(selected);
   }
 
@@ -180,19 +194,65 @@ export function createInterviewReviews({ elements, electronAPI, showReport }) {
 
   reviewDetailPanel.addEventListener('click', async event => {
     const button = event.target.closest('button');
+    if (button?.id === 'exportMarkdownBtn') {
+      if (!selected) return;
+      const result = await electronAPI.exportSessionMarkdown(selected.id);
+      if (!result.success) return;
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([result.markdown], { type: 'text/markdown' }));
+      link.download = (result.filename || 'session.md').replace(/[\\/]/g, '-');
+      link.click();
+      URL.revokeObjectURL(link.href);
+      return;
+    }
     if (button?.dataset.reportTab) {
       tab = button.dataset.reportTab;
       render();
       return;
     }
-    if (!button?.hasAttribute('data-generate-summary')) return;
+    if (button?.dataset.retranscribe || button?.dataset.retranscribeSegment) {
+      const id = selected.id;
+      if (pending.has(id)) return;
+      pending.add(id);
+      errors.delete(id);
+      render();
+      try {
+        const result = await electronAPI.retranscribeSession({
+          id,
+          engine: button.dataset.retranscribe || 'local',
+          segmentId: button.dataset.retranscribeSegment || '',
+          source: button.dataset.source || '',
+        });
+        if (!result.success) throw new Error(result.error || '重转写失败');
+        if (selected?.id === id) selected = result.session;
+      } catch (error) {
+        errors.set(id, error.message);
+      } finally {
+        pending.delete(id);
+        if (selected?.id === id) render();
+      }
+      return;
+    }
+    if (button?.hasAttribute('data-replace-saved')) {
+      const from = reviewDetailContent.querySelector('[data-replace-from]')?.value.trim();
+      const to = reviewDetailContent.querySelector('[data-replace-to]')?.value.trim();
+      if (!from || !to) return;
+      const result = await electronAPI.replaceSessionText({ id: selected.id, from, to, saveGlossary: true });
+      if (result.success) selected = result.session;
+      else errors.set(selected.id, result.error || '替换失败');
+      render();
+      return;
+    }
+    if (!button?.hasAttribute('data-generate-summary') && !button?.hasAttribute('data-regenerate-summary')) return;
     const id = selected.id;
+    const templateId = reviewDetailContent.querySelector('[data-summary-template]')?.value || '';
+    const force = button.hasAttribute('data-regenerate-summary');
     if (pending.has(id)) return;
     pending.add(id);
     errors.delete(id);
     render();
     try {
-      const result = await electronAPI.generateSessionSummary(id);
+      const result = await electronAPI.generateSessionSummary({ id, templateId, force });
       if (!result.success) throw new Error(result.error || '生成失败，请重试。');
       if (selected?.id === id) selected = result.session;
       await refreshReviewSessions();

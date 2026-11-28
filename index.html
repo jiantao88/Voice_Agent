@@ -63,6 +63,16 @@
             <span class="model-progress-text" id="modelProgressText">0%</span>
           </div>
         </div>
+        <label class="keep-audio"><input type="checkbox" id="keepSessionAudio" checked> 保留会话原始音频，便于断线后补转</label>
+        <div class="glossary-editor">
+          <span>术语表</span>
+          <div id="glossaryList"></div>
+          <form id="glossaryForm" class="glossary-form">
+            <input id="glossaryFrom" placeholder="听到的词，如 夏帕" aria-label="听到的词">
+            <input id="glossaryTo" placeholder="正确写法，如 sherpa" aria-label="正确写法">
+            <button class="small-btn" type="submit">添加</button>
+          </form>
+        </div>
       </div>
 
       <!-- 主内容：双栏布局 -->
@@ -136,6 +146,12 @@
                 <button class="small-btn" id="clearTranscriptBtn">清空</button>
               </div>
             </div>
+            <form id="transcriptReplace" class="transcript-replace">
+              <input id="replaceFrom" placeholder="查找当前转写" aria-label="查找当前转写">
+              <input id="replaceTo" placeholder="替换为" aria-label="替换为">
+              <label><input type="checkbox" id="replaceSaveGlossary" checked> 记入术语表</label>
+              <button class="small-btn" type="submit">替换本场</button>
+            </form>
             <div class="source-strip" aria-label="音频来源">
               <div class="source-channel">
                 <span class="source-name">我 <small>麦克风</small></span>
@@ -197,7 +213,7 @@
       </footer>
 
 <section id="historyPage" class="history-page hidden" aria-labelledby="historyPageTitle">
-          <header class="history-page-header"><h1 id="historyPageTitle" tabindex="-1">会话报告</h1><button id="historyBackBtn" class="small-btn">返回实时会话</button></header>
+          <header class="history-page-header"><h1 id="historyPageTitle" tabindex="-1">会话报告</h1><button id="importAudioBtn" class="small-btn" type="button">导入音频</button><button id="historyBackBtn" class="small-btn">返回实时会话</button></header>
           <!-- 辅助记录 -->
           <div class="panel-section support-section" id="supportSection" aria-labelledby="supportTitle">
             <div class="section-header support-header">
@@ -229,6 +245,7 @@
       <section class="report-page hidden" id="reviewDetailPanel" aria-labelledby="reviewDetailTitle">
         <header class="report-toolbar">
           <button class="small-btn" id="reviewDetailClose" type="button">‹ 会话报告</button>
+          <button class="small-btn" id="exportMarkdownBtn" type="button">导出 Markdown</button>
           <button class="small-btn" id="reportLiveBtn" type="button">返回实时会话</button>
         </header>
         <div class="report-scroll">
@@ -344,6 +361,7 @@
       </div>
     </div>
 
+    <div id="jobTray" class="job-tray" aria-live="polite"></div>
     <script type="module" src="/src/entry.js"></script>
   </body>
 </html>

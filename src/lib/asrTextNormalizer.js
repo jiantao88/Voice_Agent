@@ -1,3 +1,5 @@
+import { applyReplacements } from './glossary.js';
+
 const TERM_RULES = [
   {
     pattern: /\b(?:replnitive|replinitive|replenitive|reactnative)\b/giu,
@@ -38,7 +40,7 @@ const TERM_RULES = [
 ];
 
 export function normalizeASRText(text, options = {}) {
-  let normalized = String(text || '');
+  let normalized = applyReplacements(text, options.replacements);
   for (const rule of TERM_RULES) {
     normalized = normalized.replace(rule.pattern, rule.replacement);
   }
@@ -55,12 +57,13 @@ export function normalizeASRText(text, options = {}) {
   return normalized;
 }
 
-export function normalizeASRResult(result = {}) {
+export function normalizeASRResult(result = {}, options = {}) {
   const utterances = Array.isArray(result.utterances)
     ? result.utterances.map(utterance => ({
       ...utterance,
       text: normalizeASRText(utterance.text, {
         final: Boolean(result.isLast || utterance.definite),
+        replacements: options.replacements,
       }),
     }))
     : [];
@@ -68,7 +71,7 @@ export function normalizeASRResult(result = {}) {
 
   return {
     ...result,
-    text: normalizeASRText(result.text, { final }),
+    text: normalizeASRText(result.text, { final, replacements: options.replacements }),
     utterances,
   };
 }

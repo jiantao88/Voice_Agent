@@ -7,14 +7,14 @@ function emitResult(instance, text, definite, isLast) {
     text,
     utterances: [{ text, definite }],
     isLast,
-  });
+  }, { replacements: instance.replacements });
   if (definite && result.text !== text) {
     console.log(`[LocalASR] normalized: "${text}" -> "${result.text}"`);
   }
   instance.resultCallback?.(result);
 }
 
-export function startLocal(lang, onResult, onError) {
+export function startLocal(lang, onResult, onError, options = {}) {
   const sherpaOnnx = require('sherpa-onnx-node');
 
   const { available, modelDir } = checkModel();
@@ -46,7 +46,14 @@ export function startLocal(lang, onResult, onError) {
   const recognizer = new sherpaOnnx.OnlineRecognizer(config);
   const stream = recognizer.createStream();
 
-  const instance = { recognizer, stream, resultCallback: onResult, errorCallback: onError, chunkCount: 0 };
+  const instance = {
+    recognizer,
+    stream,
+    resultCallback: onResult,
+    errorCallback: onError,
+    replacements: options.replacements || [],
+    chunkCount: 0,
+  };
   console.log('[LocalASR] Started');
   return instance;
 }
@@ -92,6 +99,25 @@ export function feedAudioLocal(instance, pcmDataInt16, isLast) {
     console.error('[LocalASR] feedAudio error:', err);
     instance.errorCallback?.(`本地识别错误: ${err.message}`);
   }
+}
+
+export function transcribePcmLocal(pcmDataInt16, signal) {
+  let text = '';
+  let failed = '';
+  const instance = startLocal('zh', result => {
+    if (result?.text) text = result.text;
+  }, message => { failed = message; });
+  const size = 1600;
+  for (let offset = 0; offset < pcmDataInt16.length; offset += size) {
+    if (signal?.aborted) {
+      stopLocal(instance);
+      throw new Error('已取消');
+    }
+    feedAudioLocal(instance, pcmDataInt16.subarray(offset, offset + size), false);
+  }
+  stopLocal(instance);
+  if (failed) throw new Error(failed);
+  return text;
 }
 
 export function stopLocal(instance) {

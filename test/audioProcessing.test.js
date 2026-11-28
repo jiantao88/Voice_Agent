@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   createPlaybackEchoFilter,
+  createSpeechSegmenter,
   findPhysicalMicrophone,
   isVirtualInputLabel,
   resampleForASR,
@@ -85,5 +86,14 @@ describe('playback echo on the microphone', () => {
       { kind: 'audioinput', deviceId: 'default', label: 'SmoothAI Microphone' },
       { kind: 'audioinput', deviceId: 'mic-1', label: 'MacBook Pro Microphone' },
     ])?.deviceId).toBe('mic-1');
+  });
+
+  it('closes a paragraph after sustained speech and a short silence', () => {
+    const segmenter = createSpeechSegmenter({ sampleRate: 16000, minSpeechMs: 200, silenceMs: 300 });
+    const loud = Int16Array.from({ length: 1600 }, () => 8000);
+    const quiet = new Int16Array(1600);
+    for (let i = 0; i < 3; i++) expect(segmenter.push(loud).speechEnded).toBe(false);
+    const results = [segmenter.push(quiet), segmenter.push(quiet), segmenter.push(quiet), segmenter.push(quiet)];
+    expect(results.some(result => result.speechEnded)).toBe(true);
   });
 });

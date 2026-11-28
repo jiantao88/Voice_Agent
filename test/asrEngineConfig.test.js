@@ -28,11 +28,12 @@ describe('Doubao ASR context configuration', () => {
   it('supports a custom hotword list and managed boosting table', () => {
     process.env.DOUBAO_HOTWORDS = 'React Native,原型链';
     process.env.DOUBAO_HOTWORD_ID = 'table-123';
-    const payload = buildDoubaoRequestPayload('auto');
+    const payload = buildDoubaoRequestPayload('auto', { extraHotwords: ['原型链', 'sherpa'] });
 
     expect(JSON.parse(payload.request.context).hotwords).toEqual([
       { word: 'React Native' },
       { word: '原型链' },
+      { word: 'sherpa' },
     ]);
     expect(payload.request.corpus).toEqual({ boosting_table_id: 'table-123' });
     expect(payload.audio).not.toHaveProperty('language');

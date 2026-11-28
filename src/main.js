@@ -27,7 +27,13 @@ if (started) {
 }
 
 const macSystemAudio = createMacSystemAudio();
-app.on('before-quit', () => macSystemAudio.stop());
+app.on('before-quit', () => {
+  macSystemAudio.stop();
+  const closed = closeAudio();
+  if (closed?.tracks && Object.keys(closed.tracks).length) {
+    interviewSessionStore.noteTracks(closed.sessionId, closed.tracks, 'interrupted');
+  }
+});
 
 let mainWindow = null;
 let floatingWindow = null;
@@ -111,7 +117,7 @@ const createWindow = () => {
 // ============================================================
 
 import { createMacSystemAudio } from './lib/macSystemAudio.js';
-import { startASR, feedAudio, stopASR } from './lib/asrEngine.js';
+import { startASR, feedAudio, stopASR, transcribePcmDoubao } from './lib/asrEngine.js';
 import { checkModel, downloadModel } from './lib/modelDownloader.js';
 import { interviewEngine } from './lib/interviewEngine.js';
 import { pineconeService } from './lib/pineconeService.js';
@@ -121,17 +127,26 @@ import { interviewSessionStore } from './lib/interviewSessionStore.js';
 import { buildInterviewReview } from './lib/interviewReviewAnalyzer.js';
 import { persistReviewKnowledge } from './lib/reviewKnowledgeService.js';
 import { queryChat } from './lib/gemini.js';
-import { buildSessionSummaryMessages, resolveSessionSummary, buildLocalSessionSummary, usableTurns } from './lib/sessionSummary.js';
+import { buildSessionSummaryMessages, resolveSessionSummary, buildLocalSessionSummary, usableTurns, buildSessionMarkdown } from './lib/sessionSummary.js';
+import { defaultTemplateId } from './lib/summaryTemplates.js';
+import { glossaryHotwords } from './lib/glossary.js';
+import { glossaryStore } from './lib/glossaryStore.js';
+import { capturePreferences } from './lib/capturePreferences.js';
+import { createJobQueue } from './lib/jobQueue.js';
+import { decodeAudioFile, openSessionAudio, pcmToWav } from './lib/sessionAudio.js';
+import { retranscribeSessionAudio } from './lib/retranscribe.js';
+import { transcribePcmLocal } from './lib/localASR.js';
 
 // ============================================================
 // IPC Routes (declarative)
 // ============================================================
 
-async function summarizeEndedSession(session) {
+async function summarizeEndedSession(session, templateId = '') {
   const local = buildLocalSessionSummary(session?.segments || []);
   if (!local) return null;
+  const chosen = templateId || defaultTemplateId(session.scene);
   let timer;
-  const modelPromise = queryChat(buildSessionSummaryMessages(session.segments, session.scene));
+  const modelPromise = queryChat(buildSessionSummaryMessages(session.segments, session.scene, chosen));
   modelPromise.catch(() => {});
   try {
     const modelText = await Promise.race([
@@ -140,7 +155,9 @@ async function summarizeEndedSession(session) {
         timer = setTimeout(() => reject(new Error('总结超时')), 20000);
       }),
     ]);
-    return resolveSessionSummary(modelText, session.segments);
+    const summary = resolveSessionSummary(modelText, session.segments);
+    if (summary) summary.templateId = summary.templateId || chosen;
+    return summary;
   } catch (err) {
     console.warn('[summary] 使用转写摘录:', err.message);
     return local;
@@ -150,6 +167,43 @@ async function summarizeEndedSession(session) {
 }
 
 const pendingSummaries = new Map();
+const jobQueue = createJobQueue({ onUpdate: job => send('job-update', job) });
+let audioCapture = null;
+
+function recordingsRoot() {
+  return path.join(app.getPath('userData'), 'recordings');
+}
+
+function closeAudio() {
+  if (!audioCapture) return null;
+  const closed = { sessionId: audioCapture.sessionId, tracks: audioCapture.close() };
+  audioCapture = null;
+  return closed;
+}
+
+function openAudio(sessionId) {
+  closeAudio();
+  audioCapture = openSessionAudio(recordingsRoot(), sessionId);
+}
+
+async function transcribeEngine(pcm, engine, signal, progress) {
+  if (signal?.aborted) throw new Error('已取消');
+  if (engine === 'doubao') {
+    const glossary = glossaryStore.get();
+    return transcribePcmDoubao(pcm, {
+      extraHotwords: glossaryHotwords(glossary),
+      replacements: glossary.replacements,
+      signal,
+      onProgress: progress,
+    });
+  }
+  if (engine === 'whisper') {
+    progress?.(30, 'Whisper 转写');
+    return transcribeWithWhisper(pcmToWav(pcm), process.env.OPENAI_API_KEY || process.env.LLM_API_KEY, 'zh');
+  }
+  progress?.(30, '本地模型转写');
+  return transcribePcmLocal(pcm, signal);
+}
 
 const routes = {
   'set-theme': (_ctx, theme) => {
@@ -197,8 +251,13 @@ const routes = {
   // --- ASR ---
   'start-doubao-stream': async (_ctx, settings) => {
     const sourceId = settings.sourceId || 'default';
+    const glossary = glossaryStore.get();
     await startASR(
-      settings,
+      {
+        ...settings,
+        extraHotwords: glossaryHotwords(glossary),
+        replacements: glossary.replacements,
+      },
       (result) => send('stream-result', { ...result, sourceId }),
       (msg) => send('stream-error', { message: msg, sourceId }),
       sourceId,
@@ -208,6 +267,17 @@ const routes = {
 
   'send-audio-chunk': async (_ctx, pcmData, isLast, sourceId) => {
     feedAudio(pcmData, isLast, sourceId || 'default');
+    const appended = audioCapture?.append(sourceId || 'mic', pcmData);
+    if (appended?.synced && audioCapture) {
+      interviewSessionStore.noteTracks(audioCapture.sessionId, {
+        [appended.source]: {
+          filePath: appended.filePath,
+          sampleRate: appended.sampleRate,
+          bytes: appended.bytes,
+          durationMs: appended.durationMs,
+        },
+      });
+    }
     return { success: true };
   },
 
@@ -219,7 +289,15 @@ const routes = {
   'check-local-model': async () => checkModel(),
 
   'download-local-model': async () => {
-    const result = await downloadModel((progress) => send('model-download-progress', progress));
+    const job = jobQueue.start({
+      type: 'model',
+      label: '下载本地识别模型',
+      run: (signal, progress) => downloadModel(update => {
+        progress(update.percent, update.message);
+        send('model-download-progress', update);
+      }, signal),
+    });
+    const result = await job.done;
     return { success: true, ...result };
   },
 
@@ -249,7 +327,9 @@ const routes = {
 
   // --- 面试复盘 MVP ---
   'start-interview-session': async (_ctx, payload = {}) => {
-    const session = interviewSessionStore.startSession(payload);
+    const prefs = capturePreferences.get();
+    const session = interviewSessionStore.startSession({ ...payload, keepAudio: prefs.keepSessionAudio && payload.keepAudio !== false });
+    if (session.keepAudio !== false && session.audioStatus === 'recording' && !session.endedAt) openAudio(session.id);
     return { success: true, session };
   },
 
@@ -261,10 +341,15 @@ const routes = {
   'end-interview-session': async (_ctx, options = {}) => {
     const active = interviewSessionStore.getActiveSession();
     if (!active) return { success: false, error: 'No active interview session' };
+    const closed = closeAudio();
+    if (closed?.tracks && Object.keys(closed.tracks).length) {
+      interviewSessionStore.noteTracks(active.id, closed.tracks, 'saved');
+    }
     const review = buildInterviewReview(active);
     const hasQuestions = Number(review.summary?.totalQuestions || 0) > 0;
     if (!hasQuestions && !usableTurns(active.segments).length) {
       interviewSessionStore.discardSession(active.id);
+      fs.rmSync(path.join(recordingsRoot(), active.id), { recursive: true, force: true });
       return {
         success: true,
         discarded: true,
@@ -280,19 +365,154 @@ const routes = {
     return { success: true, session, review, knowledgeCount };
   },
 
-  'generate-session-summary': async (_ctx, id) => {
+  'generate-session-summary': async (_ctx, payload) => {
+    const id = typeof payload === 'string' ? payload : payload?.id;
+    const requested = typeof payload === 'object' && payload ? payload.templateId || '' : '';
+    const force = typeof payload === 'object' && payload ? Boolean(payload.force) : false;
     const session = interviewSessionStore.getSession(id);
     if (!session?.endedAt) throw new Error('请选择已结束的会话');
-    if (session.review?.conversationSummary?.headline) return { success: true, session };
-    if (!pendingSummaries.has(id)) {
-      const pending = summarizeEndedSession(session).then(summary => {
-        if (!summary) throw new Error('没有可总结的转写');
-        return { success: true, session: interviewSessionStore.saveConversationSummary(id, summary) };
-      }).finally(() => pendingSummaries.delete(id));
-      pendingSummaries.set(id, pending);
+    const current = session.review?.conversationSummary;
+    if (!force && current?.headline && !requested) return { success: true, session };
+    if (!force && current?.headline && requested && current.templateId === requested) return { success: true, session };
+    const templateId = requested || defaultTemplateId(session.scene);
+    const key = `${id}:${templateId}:${force}`;
+    if (!pendingSummaries.has(key)) {
+      const job = jobQueue.start({
+        type: 'summary',
+        label: '生成会话总结',
+        run: async () => {
+          const summary = await summarizeEndedSession(session, templateId);
+          if (!summary) throw new Error('没有可总结的转写');
+          return { success: true, session: interviewSessionStore.saveConversationSummary(id, summary) };
+        },
+      });
+      pendingSummaries.set(key, job.done.finally(() => pendingSummaries.delete(key)));
     }
-    return pendingSummaries.get(id);
+    return pendingSummaries.get(key);
   },
+
+  'replace-session-text': async (_ctx, { id, from, to, caseSensitive = false, saveGlossary = false } = {}) => {
+    const result = interviewSessionStore.replaceText(id, { from, to, caseSensitive });
+    if (!result.session) throw new Error('没有找到会话');
+    if (saveGlossary && result.count) glossaryStore.addReplacement({ from, to, caseSensitive });
+    return { success: true, count: result.count, session: result.session };
+  },
+
+  'export-session-markdown': async (_ctx, id) => {
+    const session = interviewSessionStore.getSession(id);
+    if (!session) throw new Error('没有找到会话');
+    return { success: true, markdown: buildSessionMarkdown(session), filename: `${session.title || 'session'}.md` };
+  },
+
+  'retranscribe-session': async (_ctx, { id, source = '', segmentId = '', engine = 'local' } = {}) => {
+    const job = jobQueue.start({
+      type: 'retranscribe',
+      label: engine === 'doubao' ? '用豆包重转' : engine === 'whisper' ? '用 Whisper 重转' : '用本地模型补转',
+      run: async (signal, progress) => {
+        const session = interviewSessionStore.getSession(id);
+        if (!session) throw new Error('没有找到会话');
+        progress(10, '读取已保存音频');
+        const names = (source ? [source] : ['mic', 'system']).filter(name =>
+          session.tracks?.[name] && session.segments?.some(segment => segment.source === name || (name === 'mic' && segment.source === 'default')));
+        if (segmentId) {
+          await retranscribeSessionAudio({
+            session,
+            source,
+            segmentId,
+            engine,
+            transcribe: (pcm, meta) => transcribeEngine(pcm, meta.engine || engine, signal, progress),
+          });
+        } else if (!names.length) {
+          throw new Error('这场会话没有保存音频');
+        } else {
+          for (const name of names) {
+            await retranscribeSessionAudio({
+              session,
+              source: name,
+              engine,
+              transcribe: (pcm, meta) => transcribeEngine(pcm, meta.engine || engine, signal, progress),
+            });
+          }
+        }
+        if (signal.aborted) throw new Error('已取消');
+        return { success: true, session: interviewSessionStore.persist(id) };
+      },
+    });
+    return job.done;
+  },
+
+  'import-audio-session': async () => {
+    if (interviewSessionStore.getActiveSession()) throw new Error('请先结束当前会话');
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      properties: ['openFile'],
+      filters: [{ name: '音频', extensions: ['wav', 'mp3', 'm4a', 'mp4', 'aac', 'flac'] }],
+    });
+    if (picked.canceled || !picked.filePaths.length) return { success: false, canceled: true };
+    const filePath = picked.filePaths[0];
+    const job = jobQueue.start({
+      type: 'import',
+      label: '导入音频',
+      run: async (signal, progress) => {
+        progress(15, '解码音频');
+        const samples = await decodeAudioFile(filePath);
+        if (signal.aborted) throw new Error('已取消');
+        const session = interviewSessionStore.startSession({
+          title: path.basename(filePath),
+          scene: 'document',
+          keepAudio: true,
+        });
+        try {
+          const audio = openSessionAudio(recordingsRoot(), session.id);
+          audio.append('mic', samples);
+          const tracks = audio.close();
+          interviewSessionStore.noteTracks(session.id, tracks, 'saved');
+          progress(45, '转写导入的音频');
+          const text = await transcribeEngine(samples, 'local', signal, progress);
+          interviewSessionStore.recordSegment({
+            id: 'import-1',
+            source: 'mic',
+            text,
+            finalized: true,
+            audioStartMs: 0,
+            audioEndMs: tracks.mic?.durationMs || 0,
+          });
+          const summary = buildLocalSessionSummary([{ source: 'mic', text }]);
+          return {
+            success: true,
+            session: interviewSessionStore.endSession(session.id, {
+              review: {
+                summary: { totalQuestions: 0, weakQuestionCount: 0, unansweredCount: 0 },
+                weakQuestions: [],
+                conversationSummary: summary,
+              },
+              knowledgeCount: 0,
+            }),
+          };
+        } catch (error) {
+          fs.rmSync(path.join(recordingsRoot(), session.id), { recursive: true, force: true });
+          interviewSessionStore.discardSession(session.id);
+          throw error;
+        }
+      },
+    });
+    return job.done;
+  },
+
+  'record-asr-gap': async (_ctx, gap = {}) => {
+    const active = interviewSessionStore.getActiveSession();
+    if (!active) return { success: false };
+    interviewSessionStore.recordGap(active.id, gap);
+    return { success: true };
+  },
+
+  'get-glossary': async () => ({ success: true, glossary: glossaryStore.get() }),
+  'save-glossary': async (_ctx, glossary) => ({ success: true, glossary: glossaryStore.save(glossary) }),
+  'add-glossary-replacement': async (_ctx, rule) => ({ success: true, glossary: glossaryStore.addReplacement(rule) }),
+  'remove-glossary-replacement': async (_ctx, id) => ({ success: true, glossary: glossaryStore.removeReplacement(id) }),
+  'get-capture-preferences': async () => ({ success: true, preferences: capturePreferences.get() }),
+  'save-capture-preferences': async (_ctx, preferences) => ({ success: true, preferences: capturePreferences.save(preferences) }),
+  'list-jobs': async () => ({ success: true, jobs: jobQueue.list() }),
+  'cancel-job': async (_ctx, id) => ({ success: true, job: jobQueue.cancel(id) }),
 
   'list-interview-sessions': async () => ({ success: true, sessions: interviewSessionStore.listSessions() }),
 
@@ -304,7 +524,13 @@ const routes = {
 
   // --- PDF 上传 ---
   'upload-pdf': async () => {
-    const result = await dialog.showOpenDialog(mainWindow, {
+    const job = jobQueue.start({
+      type: 'pdf',
+      label: '解析文档',
+      cancelable: false,
+      run: async (_signal, progress) => {
+        progress(5, '选择文档');
+        const result = await dialog.showOpenDialog(mainWindow, {
       properties: ['openFile'],
       filters: [
         { name: '文档', extensions: ['pdf', 'md'] },
@@ -327,8 +553,14 @@ const routes = {
     }
 
     const buffer = fs.readFileSync(filePath);
-    const agentSend = (type, data) => send('pdf-agent-stream', type, data);
+    const agentSend = (type, data) => {
+      progress(50, '正在解析文档');
+      send('pdf-agent-stream', type, data);
+    };
     return await resumeAnalyzer.process(buffer, filename, agentSend);
+      },
+    });
+    return job.done;
   },
 
   'delete-pdf': async (_ctx, filename) => {
@@ -369,7 +601,8 @@ async function transcribeWithWhisper(audioBuffer, apiKey, lang) {
   if (!apiKey) throw new Error('请在设置中填写 OpenAI API Key');
 
   const formData = new FormData();
-  formData.append('file', new Blob([audioBuffer], { type: 'audio/webm' }), 'audio.webm');
+  const isWav = audioBuffer.subarray(0, 4).toString() === 'RIFF';
+  formData.append('file', new Blob([audioBuffer], { type: isWav ? 'audio/wav' : 'audio/webm' }), isWav ? 'audio.wav' : 'audio.webm');
   formData.append('model', 'whisper-1');
   if (lang && lang !== 'auto') formData.append('language', lang);
 
@@ -420,6 +653,7 @@ async function transcribeWithLocal(audioBuffer, lang) {
 
 app.whenReady().then(() => {
   restoreTheme();
+  interviewSessionStore.recoverInterrupted();
   if (process.platform === 'darwin' && !app.isPackaged) app.dock.setIcon(appIcon);
   session.defaultSession.setPermissionRequestHandler(
     (webContents, permission, callback) => {

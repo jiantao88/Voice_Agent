@@ -1,4 +1,5 @@
 import { createTranscriptEchoGate } from './transcriptEcho.js';
+import { replacementPattern } from '../lib/glossary.js';
 
 function speakerIdFromUtterance(utterance) {
   const speaker = utterance?.speaker;
@@ -393,6 +394,23 @@ export function createSegmentManager({ elements, onRequestAI, onSegmentChange })
     updateCurrentSegment,
     applyCumulativeUtterances,
     clear,
+    replaceText(from, to, caseSensitive = false) {
+      const pattern = replacementPattern(from, caseSensitive);
+      if (!pattern) return 0;
+      let count = 0;
+      for (const segment of segments) {
+        pattern.lastIndex = 0;
+        if (!pattern.test(segment.text || '')) continue;
+        pattern.lastIndex = 0;
+        const next = segment.text.replace(pattern, to);
+        if (next === segment.text) continue;
+        segment.text = next;
+        count += 1;
+        emitSegmentChange('update', segment);
+      }
+      if (count) render();
+      return count;
+    },
     render,
   };
 }

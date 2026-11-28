@@ -35,27 +35,43 @@ export function checkModel() {
   return { available: true, modelDir };
 }
 
-function followRedirects(url, maxRedirects = 5) {
+function followRedirects(url, maxRedirects = 5, signal) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error('已取消'));
     if (maxRedirects <= 0) return reject(new Error('Too many redirects'));
+    let settled = false;
+    const finish = (callback, value) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', abort);
+      callback(value);
+    };
 
     const proto = url.startsWith('https') ? https : http;
     const req = proto.get(url, (res) => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
-        followRedirects(res.headers.location, maxRedirects - 1).then(resolve, reject);
+        followRedirects(res.headers.location, maxRedirects - 1, signal).then(
+          value => finish(resolve, value),
+          error => finish(reject, error),
+        );
       } else if (res.statusCode === 200) {
-        resolve(res);
+        finish(resolve, res);
       } else {
         res.resume();
-        reject(new Error(`HTTP ${res.statusCode}`));
+        finish(reject, new Error(`HTTP ${res.statusCode}`));
       }
     });
-    req.on('error', reject);
+    const abort = () => {
+      req.destroy(new Error('已取消'));
+      finish(reject, new Error('已取消'));
+    };
+    signal?.addEventListener('abort', abort, { once: true });
+    req.on('error', error => finish(reject, error.message === '已取消' ? new Error('已取消') : error));
   });
 }
 
-export async function downloadModel(onProgress) {
+export async function downloadModel(onProgress, signal) {
   const modelsDir = getModelsDir();
   const modelDir = getModelDir();
   const archivePath = path.join(modelsDir, ARCHIVE_FILENAME);
@@ -64,7 +80,13 @@ export async function downloadModel(onProgress) {
 
   onProgress?.({ stage: 'download', percent: 0, message: '正在连接下载服务器...' });
 
-  const res = await followRedirects(DOWNLOAD_URL);
+  const res = await followRedirects(DOWNLOAD_URL, 5, signal);
+  const abortDownload = () => res.destroy(new Error('已取消'));
+  if (signal?.aborted) {
+    abortDownload();
+    throw new Error('已取消');
+  }
+  signal?.addEventListener('abort', abortDownload, { once: true });
   const totalBytes = parseInt(res.headers['content-length'] || '0', 10);
   let downloadedBytes = 0;
 
@@ -82,7 +104,12 @@ export async function downloadModel(onProgress) {
     });
   });
 
-  await pipeline(res, fileStream);
+  try {
+    await pipeline(res, fileStream);
+  } finally {
+    signal?.removeEventListener('abort', abortDownload);
+  }
+  if (signal?.aborted) throw new Error('已取消');
 
   onProgress?.({ stage: 'extract', percent: 0, message: '正在解压模型文件...' });
 

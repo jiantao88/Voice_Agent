@@ -314,6 +314,18 @@ body[data-page='knowledge'] .session-footer { visibility:hidden; }
 .theme-options input { accent-color: var(--action); }
 .theme-error { color: var(--danger); font-size: 12px; margin-top: 6px; }
 .setting-item select { max-width: none; }
+.glossary-editor { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.glossary-form, .transcript-replace, .report-tools { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.glossary-form input, .transcript-replace input, .report-tools input { flex: 1; min-width: 120px; }
+.glossary-row { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.setting-hint { color: var(--copy); font-size: 12px; }
+.keep-audio { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+.transcript-replace { margin: 0 0 8px; }
+.job-tray { position: fixed; right: 16px; bottom: 16px; z-index: 40; display: flex; flex-direction: column; gap: 8px; width: min(320px, calc(100vw - 32px)); }
+.job-card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+.job-card p { margin: 4px 0 8px; color: var(--copy); font-size: 12px; }
+.report-template { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
+.report-tools { margin-top: 12px; }
 .settings-panel .mode-switch { background: var(--inset); }
 .settings-panel .mode-btn { flex: 1; }
 .settings-panel .mode-btn.active { background: var(--surface); color: var(--ink); }
