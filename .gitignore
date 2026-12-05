@@ -90,3 +90,10 @@ typings/
 
 # Electron-Forge
 out/
+
+# Local IDE and generated indexes
+.codegraph/
+.idea/
+.codex/
+.impeccable/
+.graphify/
