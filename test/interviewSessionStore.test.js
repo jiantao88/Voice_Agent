@@ -116,4 +116,21 @@ describe('InterviewSessionStore', () => {
     expect(reloaded.replaceText(session.id, { from: '夏帕', to: 'sherpa' }).count).toBe(1);
     expect(reloaded.getSession(session.id).segments[0].text).toContain('sherpa');
   });
+
+  it('records one open gap per source and closes it at the end of the recording', () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'vtt-interview-sessions-'));
+    cleanup.push(dir);
+    const store = new InterviewSessionStore({ storePath: path.join(dir, 'sessions.json') });
+    const session = store.startSession({ position: 'frontend' });
+    store.recordGap(session.id, { source: 'mic', message: '连接中断', startMs: 1200 });
+    store.recordGap(session.id, { source: 'mic', message: '再次中断', startMs: 1800 });
+    expect(store.getSession(session.id).gaps).toHaveLength(1);
+    store.noteTracks(session.id, { mic: { durationMs: 4000, filePath: 'mic.pcm', sampleRate: 16000, bytes: 128000 } });
+    store.recordSegment({ id: 1, source: 'mic', text: '前面已经识别的话。', finalized: true });
+    store.endSession(session.id, {
+      review: { summary: { totalQuestions: 0 }, conversationSummary: { headline: '中断后补转', points: ['前面已经识别的话'] } },
+      knowledgeCount: 0,
+    });
+    expect(store.getSession(session.id).gaps[0]).toMatchObject({ source: 'mic', startMs: 1200, endMs: 4000 });
+  });
 });

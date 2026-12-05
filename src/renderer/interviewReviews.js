@@ -112,22 +112,25 @@ export function buildReportSummaryHTML(session, pending = false, error = '') {
   return sections.join('');
 }
 
-function transcriptHTML(session = {}) {
+function transcriptHTML(session = {}, error = '') {
   const segments = session.segments || [];
   const turns = segments.filter(segment => segment.text?.trim());
   const hasAudio = Boolean(session.tracks?.mic?.filePath || session.tracks?.system?.filePath || session.tracks?.mic?.wavPath || session.tracks?.system?.wavPath);
+  const gapCount = (session.gaps || []).filter(gap => !gap.filled && Number(gap.endMs) > Number(gap.startMs)).length;
   const tools = `<div class="report-tools">
-      <button class="small-btn" type="button" data-retranscribe="local" ${hasAudio ? '' : 'disabled'}>用本地模型补转</button>
-      <button class="small-btn" type="button" data-retranscribe="doubao" ${hasAudio ? '' : 'disabled'}>用豆包重转整场</button>
+      <button class="small-btn" type="button" data-retranscribe="local" data-mode="gaps" ${hasAudio ? '' : 'disabled'}>补转中断片段</button>
+      <button class="small-btn" type="button" data-retranscribe="doubao" data-mode="segments" ${hasAudio ? '' : 'disabled'}>用豆包逐段重转</button>
       <input data-replace-from placeholder="查找，如 夏帕">
       <input data-replace-to placeholder="替换为，如 sherpa">
       <button class="small-btn" type="button" data-replace-saved>替换已保存转写</button>
-    </div>`;
+    </div>
+    ${gapCount ? `<p class="report-muted">有 ${gapCount} 段识别中断，可以只补转这些缺口。</p>` : ''}
+    ${error ? `<p role="status">${escapeHTML(error)}</p>` : ''}`;
   if (!turns.length) return `${tools}<p class="report-muted">此会话没有保存转写。</p>`;
   return tools + turns.map(turn => {
     const speaker = turn.speaker === 'interviewer' || turn.source === 'system' ? '对方' : '我';
     return `<div class="report-turn"><strong>${speaker}</strong> <time>${escapeHTML(turn.timestamp)}</time>
-      ${hasAudio ? `<button class="small-btn" type="button" data-retranscribe-segment="${escapeHTML(turn.id)}" data-source="${escapeHTML(turn.source || '')}">重转这段</button>` : ''}
+      ${hasAudio ? `<button class="small-btn" type="button" data-retranscribe-segment="${escapeHTML(turn.id)}" data-source="${escapeHTML(turn.source || '')}" data-mode="segment">重转这段</button>` : ''}
       <p>${escapeHTML(turn.text)}</p></div>`;
   }).join('');
 }
@@ -179,7 +182,7 @@ export function createInterviewReviews({ elements, electronAPI, showReport }) {
       button.setAttribute('aria-pressed', String(button.dataset.reportTab === tab));
     }
     if (tab === 'summary') reviewDetailContent.innerHTML = buildReportSummaryHTML(selected, pending.has(selected.id), errors.get(selected.id));
-    else if (tab === 'transcript') reviewDetailContent.innerHTML = transcriptHTML(selected);
+    else if (tab === 'transcript') reviewDetailContent.innerHTML = transcriptHTML(selected, errors.get(selected.id));
     else reviewDetailContent.innerHTML = buildReviewDetailHTML(selected);
   }
 
@@ -222,6 +225,7 @@ export function createInterviewReviews({ elements, electronAPI, showReport }) {
           engine: button.dataset.retranscribe || 'local',
           segmentId: button.dataset.retranscribeSegment || '',
           source: button.dataset.source || '',
+          mode: button.dataset.mode || (button.dataset.retranscribeSegment ? 'segment' : ''),
         });
         if (!result.success) throw new Error(result.error || '重转写失败');
         if (selected?.id === id) selected = result.session;

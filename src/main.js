@@ -134,7 +134,7 @@ import { glossaryStore } from './lib/glossaryStore.js';
 import { capturePreferences } from './lib/capturePreferences.js';
 import { createJobQueue } from './lib/jobQueue.js';
 import { decodeAudioFile, openSessionAudio, pcmToWav } from './lib/sessionAudio.js';
-import { retranscribeSessionAudio } from './lib/retranscribe.js';
+import { retranscribeSessionAudio, fillSessionGaps } from './lib/retranscribe.js';
 import { transcribePcmLocal } from './lib/localASR.js';
 
 // ============================================================
@@ -259,7 +259,16 @@ const routes = {
         replacements: glossary.replacements,
       },
       (result) => send('stream-result', { ...result, sourceId }),
-      (msg) => send('stream-error', { message: msg, sourceId }),
+      (msg) => {
+        send('stream-error', { message: msg, sourceId });
+        const active = interviewSessionStore.getActiveSession();
+        if (!active) return;
+        interviewSessionStore.recordGap(active.id, {
+          source: sourceId,
+          message: msg,
+          startMs: audioCapture?.position(sourceId) || 0,
+        });
+      },
       sourceId,
     );
     return { success: true };
@@ -404,34 +413,26 @@ const routes = {
     return { success: true, markdown: buildSessionMarkdown(session), filename: `${session.title || 'session'}.md` };
   },
 
-  'retranscribe-session': async (_ctx, { id, source = '', segmentId = '', engine = 'local' } = {}) => {
+  'retranscribe-session': async (_ctx, { id, source = '', segmentId = '', engine = 'local', mode = '' } = {}) => {
+    const chosen = mode || (segmentId ? 'segment' : (engine === 'local' ? 'gaps' : 'segments'));
     const job = jobQueue.start({
       type: 'retranscribe',
-      label: engine === 'doubao' ? '用豆包重转' : engine === 'whisper' ? '用 Whisper 重转' : '用本地模型补转',
+      label: chosen === 'gaps' ? '补转中断片段' : engine === 'doubao' ? '逐段重转' : '重新转写',
       run: async (signal, progress) => {
         const session = interviewSessionStore.getSession(id);
         if (!session) throw new Error('没有找到会话');
-        progress(10, '读取已保存音频');
-        const names = (source ? [source] : ['mic', 'system']).filter(name =>
-          session.tracks?.[name] && session.segments?.some(segment => segment.source === name || (name === 'mic' && segment.source === 'default')));
-        if (segmentId) {
-          await retranscribeSessionAudio({
-            session,
-            source,
-            segmentId,
-            engine,
-            transcribe: (pcm, meta) => transcribeEngine(pcm, meta.engine || engine, signal, progress),
-          });
-        } else if (!names.length) {
-          throw new Error('这场会话没有保存音频');
+        progress(10, chosen === 'gaps' ? '读取中断区间' : '读取已保存音频');
+        const transcribe = (pcm, meta) => transcribeEngine(pcm, meta.engine || engine, signal, progress);
+        if (chosen === 'gaps') {
+          await fillSessionGaps({ session, source, engine, transcribe });
+        } else if (segmentId) {
+          await retranscribeSessionAudio({ session, source, segmentId, engine, transcribe });
         } else {
+          const names = (source ? [source] : ['mic', 'system']).filter(name =>
+            session.tracks?.[name] && session.segments?.some(segment => segment.source === name || (name === 'mic' && segment.source === 'default')));
+          if (!names.length) throw new Error('这场会话没有保存音频');
           for (const name of names) {
-            await retranscribeSessionAudio({
-              session,
-              source: name,
-              engine,
-              transcribe: (pcm, meta) => transcribeEngine(pcm, meta.engine || engine, signal, progress),
-            });
+            await retranscribeSessionAudio({ session, source: name, engine, transcribe });
           }
         }
         if (signal.aborted) throw new Error('已取消');

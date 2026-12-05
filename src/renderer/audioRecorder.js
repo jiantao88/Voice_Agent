@@ -628,7 +628,6 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
       if (!isStarting && !isRecording) return;
       const label = sourceId === 'system' ? '对方' : '麦克风';
       recognitionErrors.set(sourceId, `${label}识别失败：${message}`);
-      electronAPI.recordAsrGap?.({ sourceId, message, at: new Date().toISOString() });
       updateSourceStatus();
     },
     get isPaused() { return isPaused; },

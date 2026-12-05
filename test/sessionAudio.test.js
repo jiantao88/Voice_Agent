@@ -3,7 +3,7 @@ import path from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { openSessionAudio, pcmToWav, readTrackPcm, slicePcm, wavToPcm } from '../src/lib/sessionAudio.js';
-import { retranscribeSessionAudio } from '../src/lib/retranscribe.js';
+import { fillSessionGaps, retranscribeSessionAudio } from '../src/lib/retranscribe.js';
 
 describe('session audio', () => {
   const cleanup = [];
@@ -51,5 +51,57 @@ describe('session audio', () => {
     });
 
     expect(session.segments.map(segment => segment.text)).toEqual(['sherpa', '对方的话']);
+  });
+
+  it('fills a gap without rewriting the surrounding turns', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'vtt-audio-'));
+    cleanup.push(dir);
+    const audio = openSessionAudio(dir, 'session-gap');
+    audio.append('mic', Int16Array.from({ length: 32000 }, () => 1000));
+    const tracks = audio.close();
+    const session = {
+      tracks,
+      gaps: [{ source: 'mic', startMs: 1000, endMs: 2000 }],
+      segments: [
+        { id: 'early', source: 'mic', text: '前面', audioStartMs: 0, audioEndMs: 1000 },
+        { id: 'late', source: 'mic', text: '后面', audioStartMs: 2000, audioEndMs: 2500 },
+      ],
+    };
+    await fillSessionGaps({
+      session,
+      engine: 'local',
+      transcribe: pcm => {
+        expect(pcm.length).toBe(slicePcm(readTrackPcm(tracks.mic), 1000, 2000).length);
+        return '补上的话';
+      },
+    });
+
+    expect(session.segments.map(segment => segment.text)).toEqual(['前面', '补上的话', '后面']);
+    expect(session.gaps[0].filled).toBe(true);
+  });
+
+  it('retranscribes each timed turn instead of merging them', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'vtt-audio-'));
+    cleanup.push(dir);
+    const audio = openSessionAudio(dir, 'session-turns');
+    audio.append('mic', Int16Array.from({ length: 16000 }, () => 1000));
+    const tracks = audio.close();
+    const session = {
+      tracks,
+      segments: [
+        { id: 'a', source: 'mic', text: '甲', audioStartMs: 0, audioEndMs: 500 },
+        { id: 'b', source: 'mic', text: '乙', audioStartMs: 500, audioEndMs: 1000 },
+      ],
+    };
+
+    await retranscribeSessionAudio({
+      session,
+      source: 'mic',
+      engine: 'doubao',
+      transcribe: () => '新的一句',
+    });
+
+    expect(session.segments.map(segment => segment.id)).toEqual(['a', 'b']);
+    expect(session.segments.every(segment => segment.text === '新的一句')).toBe(true);
   });
 });

@@ -136,6 +136,10 @@ export function openSessionAudio(root, sessionId) {
       const { source: safe, writer } = writerFor(source);
       return { source: safe, ...writer.append(pcm) };
     },
+    position(source) {
+      const safe = source === 'system' ? 'system' : 'mic';
+      return writers.get(safe)?.snapshot().durationMs || 0;
+    },
     close() {
       const tracks = {};
       for (const [source, writer] of writers) {

@@ -11,6 +11,14 @@ function defaultStorePath() {
   return path.join(baseDir, 'interview-review', 'sessions.db');
 }
 
+function sealGaps(session) {
+  for (const gap of session?.gaps || []) {
+    if (Number.isFinite(gap.endMs) && gap.endMs > gap.startMs) continue;
+    const duration = session.tracks?.[gap.source === 'system' ? 'system' : 'mic']?.durationMs;
+    if (Number.isFinite(duration) && duration > (Number(gap.startMs) || 0)) gap.endMs = duration;
+  }
+}
+
 function defaultSessionTitle(startedAt, scene) {
   const name = { document: '文档讨论', court: '在线庭审' }[scene] || '面试会话';
   return `${name} · ${new Date(startedAt).toLocaleDateString('zh-CN')}`;
@@ -158,6 +166,7 @@ export class InterviewSessionStore {
     session.review = review;
     session.knowledgeCount = knowledgeCount;
     if (this.activeSessionId === session.id) this.activeSessionId = null;
+    sealGaps(session);
     this.#save();
     return session;
   }
@@ -214,7 +223,7 @@ export class InterviewSessionStore {
     this.#load();
     const session = this.getSession(sessionId);
     if (!session) return null;
-  session.tracks = { ...(session.tracks || {}), ...tracks };
+    session.tracks = { ...(session.tracks || {}), ...tracks };
     if (status) session.audioStatus = status;
     this.#save();
     return session;
@@ -232,10 +241,14 @@ export class InterviewSessionStore {
     this.#load();
     const session = this.getSession(sessionId);
     if (!session || !gap) return null;
+    const source = gap.source === 'system' || gap.sourceId === 'system' ? 'system' : 'mic';
+    const open = (session.gaps || []).find(item => item.source === source && !Number.isFinite(item.endMs) && !item.filled);
+    if (open) return session;
     session.gaps = [...(session.gaps || []), {
-      source: gap.source || gap.sourceId || '',
+      source,
       message: String(gap.message || ''),
       at: gap.at || new Date().toISOString(),
+      startMs: Number.isFinite(Number(gap.startMs)) ? Number(gap.startMs) : 0,
     }].slice(-20);
     this.#save();
     return session;
@@ -302,6 +315,7 @@ export class InterviewSessionStore {
       if (session.endedAt) continue;
       session.endedAt = new Date().toISOString();
       session.audioStatus = 'interrupted';
+      sealGaps(session);
       if (!session.review) {
         session.review = {
           summary: { totalQuestions: 0, weakQuestionCount: 0, unansweredCount: 0 },
