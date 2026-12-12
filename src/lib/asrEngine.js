@@ -62,6 +62,9 @@ function getDoubaoHotwords() {
 
 export function buildDoubaoRequestPayload(lang, options = {}) {
   const enableSpeakerInfo = options.enableSpeakerInfo !== false;
+  const words = options.live
+    ? mergeHotwords(options.extraHotwords, getDoubaoHotwords())
+    : mergeHotwords(getDoubaoHotwords(), options.extraHotwords);
   const request = {
     model_name: 'bigmodel',
     enable_itn: true,
@@ -71,9 +74,9 @@ export function buildDoubaoRequestPayload(lang, options = {}) {
     show_utterances: true,
     enable_nonstream: true,
     enable_speaker_info: enableSpeakerInfo,
-    context: JSON.stringify({
-      hotwords: mergeHotwords(getDoubaoHotwords(), options.extraHotwords).map(word => ({ word })),
-    }),
+    corpus: {
+      context: JSON.stringify({ hotwords: words.map(word => ({ word })) }),
+    },
   };
   if (enableSpeakerInfo) {
     request.ssd_version = '200';
@@ -88,9 +91,8 @@ export function buildDoubaoRequestPayload(lang, options = {}) {
   const boostingTableId = process.env.DOUBAO_HOTWORD_ID?.trim();
   const boostingTableName = process.env.DOUBAO_HOTWORD_NAME?.trim();
   if (boostingTableId || boostingTableName) {
-    payload.request.corpus = boostingTableId
-      ? { boosting_table_id: boostingTableId }
-      : { boosting_table_name: boostingTableName };
+    if (boostingTableId) request.corpus.boosting_table_id = boostingTableId;
+    else request.corpus.boosting_table_name = boostingTableName;
   }
 
   if (lang && lang !== 'auto') {
@@ -302,6 +304,7 @@ export async function startASR(settings, onResult, onError, sourceId = 'default'
     ?? !(sourceId === 'mic' || sourceId === 'system');
 
   const shared = {
+    live: Boolean(settings.scene),
     extraHotwords: settings.extraHotwords,
     replacements: settings.replacements,
     enableSpeakerInfo,

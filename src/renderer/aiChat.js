@@ -141,7 +141,7 @@ export function buildRAGMetricsSummaryHTML(trace = {}) {
   `;
 }
 
-export function createAIChat({ elements, electronAPI, getSelectedText, getCurrentMode, getActivePosition, addToHistory }) {
+export function createAIChat({ elements, electronAPI, getSelectedText, getCurrentMode, getActivePosition, addToHistory, onRequest }) {
   const { aiQuestion, aiResponse, aiCitations, triggerAIBtn, interviewerResponse, jdInput,
     recommendQuestionsBtn, evaluateAnswerBtn, ragDebugPanel, ragDebugToggle, ragDebugContent,
     answerEvidence, answerEvidenceLabel, agentPanel, agentSteps, agentContent, pdfStatus } = elements;
@@ -236,7 +236,8 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
 
   triggerAIBtn.addEventListener('click', () => {
     const text = getSelectedText();
-    if (text.trim()) requestAICompletion(text);
+    if (text.trim()) (onRequest || requestAICompletion)(text);
+    else elements.codingPanel?.querySelector('textarea')?.focus();
   });
 
   recommendQuestionsBtn.addEventListener('click', async () => {
@@ -482,5 +483,14 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
     ragDebugContent.innerHTML = html;
   }
 
-  return { requestAICompletion };
+  function showEvidence({ citations, trace }) {
+    aiCitations.replaceChildren();
+    renderCitations(citations);
+    answerEvidence.classList.toggle('hidden', !citations.length && !trace);
+    answerEvidenceLabel.textContent = citations.length ? '回答依据 · ' + citations.length + ' 条' : '检索详情';
+    ragDebugPanel.classList.toggle('hidden', !trace);
+    if (trace) renderRAGDebug(trace);
+    aiResponse.dispatchEvent(new CustomEvent('answer-presented', { detail: { citations } }));
+  }
+  return { requestAICompletion, showEvidence };
 }

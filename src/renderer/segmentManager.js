@@ -119,7 +119,7 @@ export function projectCumulativeUtterances({
   };
 }
 
-export function createSegmentManager({ elements, onRequestAI, onSegmentChange }) {
+export function createSegmentManager({ elements, onRequestAI, onSegmentChange, onClear }) {
   const { transcriptArea } = elements;
 
   let segments = [];
@@ -262,6 +262,7 @@ export function createSegmentManager({ elements, onRequestAI, onSegmentChange })
       beginDualCapture();
     }
     segments = [];
+    onClear?.();
     selectedSegmentId = null;
     sourceState.clear();
     render();

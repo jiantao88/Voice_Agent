@@ -8,6 +8,9 @@
   "scripts": {
     "start": "electron-forge start",
     "package": "electron-forge package",
+    "package:live": "node scripts/package-coding.cjs",
+    "package:coding": "node scripts/package-coding.cjs",
+    "test:coding-ui": "electron scripts/check-coding.cjs",
     "make": "electron-forge make",
     "publish": "electron-forge publish",
     "test": "node scripts/run-tests.cjs",

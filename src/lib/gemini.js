@@ -64,9 +64,10 @@ export async function streamChat(messages, model, options = {}) {
     model: getConfiguredChatModel(model),
     messages,
     stream: true,
-    max_tokens: 2048,
+    max_tokens: options.maxTokens ?? 2048,
     ...getDirectReasoningOptions(),
-  });
+    ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
+  }, options.signal ? { signal: options.signal, maxRetries: 0 } : undefined);
 }
 
 export async function queryChat(messages, model) {

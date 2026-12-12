@@ -18,7 +18,7 @@ describe('Doubao ASR context configuration', () => {
   it('sends technical hotwords inline by default', () => {
     delete process.env.DOUBAO_HOTWORDS;
     const payload = buildDoubaoRequestPayload('zh');
-    const context = JSON.parse(payload.request.context);
+    const context = JSON.parse(payload.request.corpus.context);
 
     expect(payload.audio.language).toBe('zh-CN');
     expect(context.hotwords).toContainEqual({ word: 'React Native' });
@@ -30,12 +30,13 @@ describe('Doubao ASR context configuration', () => {
     process.env.DOUBAO_HOTWORD_ID = 'table-123';
     const payload = buildDoubaoRequestPayload('auto', { extraHotwords: ['原型链', 'sherpa'] });
 
-    expect(JSON.parse(payload.request.context).hotwords).toEqual([
+    expect(JSON.parse(payload.request.corpus.context).hotwords).toEqual([
       { word: 'React Native' },
       { word: '原型链' },
       { word: 'sherpa' },
     ]);
-    expect(payload.request.corpus).toEqual({ boosting_table_id: 'table-123' });
+    expect(payload.request.corpus.boosting_table_id).toBe('table-123');
+    expect(payload.request.corpus).not.toHaveProperty('boosting_table_name');
     expect(payload.audio).not.toHaveProperty('language');
   });
 

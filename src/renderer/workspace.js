@@ -54,8 +54,9 @@ export function initWorkspace({ elements, electronAPI, recorder, aiChat }) {
   $('floatBtn').onclick = async () => { publish(); await electronAPI.openFloating(); };
   $('pauseBtn').onclick = () => recorder.togglePause();
   $('sceneSelect').onchange = () => {
-    $('sessionTitle').textContent = { interview: '面试会话', document: '文档讨论', court: '在线庭审' }[$('sceneSelect').value];
+    $('sessionTitle').textContent = { coding: '算法练习', interview: '面试会话', document: '文档讨论', court: '在线庭审' }[$('sceneSelect').value];
     $('positionSelect').hidden = $('sceneSelect').value !== 'interview';
+    if ($('sceneSelect').value === 'coding' || $('sceneSelect').value === 'interview') setView('focus');
     if ($('sceneSelect').value === 'court') setView('materials');
     publish();
   };
@@ -106,7 +107,19 @@ export function initWorkspace({ elements, electronAPI, recorder, aiChat }) {
   });
   function publish() {
     const active = !elements.candidatePanel.classList.contains('hidden') ? elements.aiResponse : elements.interviewerResponse;
+    const recent = [];
+    let row = elements.transcriptArea.lastElementChild;
+    while (row && recent.length < 24) {
+      if (row.classList.contains('segment')) recent.push({
+        speaker: row.querySelector('.segment-speaker')?.textContent,
+        final: Boolean(row.querySelector('.segment-ai-btn')),
+        text: row.querySelector('.segment-text')?.textContent,
+      });
+      row = row.previousElementSibling;
+    }
     electronAPI.publishWorkspace({
+      shared: active === elements.aiResponse,
+      transcript: recent.reverse(),
       scene: $('sceneSelect').selectedOptions[0].textContent,
       question: elements.aiQuestion.textContent,
       answer: active.querySelector('.empty-state') ? '' : active.innerText,
@@ -120,12 +133,18 @@ export function initWorkspace({ elements, electronAPI, recorder, aiChat }) {
   }
   const observer = new MutationObserver(() => publish());
   for (const el of [elements.aiResponse, elements.interviewerResponse, elements.aiQuestion, elements.statusText]) observer.observe(el, { childList:true, subtree:true, attributes:true, characterData:true });
+  const transcripts = new MutationObserver(() => {
+    publish();
+  });
+  observer.observe(elements.candidatePanel, { attributes: true, attributeFilter: ['class'] });
+  transcripts.observe(elements.transcriptArea, { childList: true, subtree: true, characterData: true });
   electronAPI.onWorkspaceAction(action => {
+    if (action === 'request-input') electronAPI.shareInput(elements.codingPanel.querySelector('textarea').value);
     const controls = { record: elements.recordBtn, pause: $('pauseBtn'), auto, generate: elements.triggerAIBtn, materials: $('materialViewBtn') };
     controls[action]?.click();
     if (action === 'materials') electronAPI.restoreWorkspace();
   });
-  setInterval(() => {
+  function updateSession() {
     const recording = recorder.isRecording;
     if (recording && !startedAt) startedAt = Date.now();
     if (!recording) startedAt = 0;
@@ -137,7 +156,9 @@ export function initWorkspace({ elements, electronAPI, recorder, aiChat }) {
     $('pauseBtn').textContent = recorder.isPaused ? '继续' : '暂停';
     $('audioSourceLabel').textContent = recorder.isRecording ? recorder.hasSystemAudio ? '系统音频 + 麦克风' : '麦克风' : elements.systemAudioToggle.checked ? '系统音频 + 麦克风' : '麦克风';
     publish();
-  },1000);
+  }
+  new MutationObserver(updateSession).observe(elements.recordBtn, { attributes: true, attributeFilter: ['disabled','class'] });
+  setInterval(updateSession, 1000);
   setView('focus'); publish();
   return {
     openReport() {

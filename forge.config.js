@@ -2,18 +2,22 @@ const path = require('node:path');
 const { FusesPlugin } = require('@electron-forge/plugin-fuses');
 const { FuseV1Options, FuseVersion } = require('@electron/fuses');
 
+const ocr = require('./scripts/build-ocr.cjs')();
 const icon = path.join(__dirname, 'assets', 'icon');
 
 module.exports = {
   packagerConfig: {
+    appBundleId: 'com.electron.voice-to-text',
+    electronZipDir: process.env.ELECTRON_ZIP_DIR,
     icon,
-    extraResource: [`${icon}.png`],
+    extraResource: [`${icon}.png`, ocr].filter(Boolean),
     // Vite externalizes the ASR and database modules. Forge prunes development dependencies.
     ignore: file => Boolean(file) && !/^\/(?:package\.json$|\.vite(?:\/|$)|node_modules(?:\/|$))/.test(file),
     asar: {
       unpack: '{**/*.{node,dylib,so,dll},**/audiotee/bin/audiotee}',
     },
     extendInfo: {
+      NSScreenCaptureUsageDescription: '由你选择屏幕区域或窗口，截图仅在确认发送后用于问答。',
       NSMicrophoneUsageDescription: '需要使用麦克风进行语音识别',
       NSAudioCaptureUsageDescription: '需要捕获系统音频以识别面试官语音',
     },

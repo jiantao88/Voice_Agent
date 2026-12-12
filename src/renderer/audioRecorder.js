@@ -34,9 +34,10 @@ async function preferPhysicalMicrophone(stream, audioConstraints) {
   }
 }
 
-export function createAudioRecorder({ elements, segmentManager, electronAPI, getActivePosition, getCurrentMode, getKeepAudio, onReviewComplete }) {
+export function createAudioRecorder({ elements, segmentManager, electronAPI, getActivePosition, getCurrentMode, getKeepAudio, onReviewComplete, onSystemLevel }) {
   const { recordBtn, recordLabel, statusText, langSelect, asrEngineSelect, audioDeviceSelect, systemAudioToggle } = elements;
 
+  let sessionId = null;
   let isRecording = false;
   let isPaused = false;
   let mediaStream = null;
@@ -200,6 +201,7 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
   function forwardPcm(sourceId, pcm) {
     const speech = segmenterFor(sourceId).push(pcm);
     audioLevels[sourceId] = speech.rms;
+    if (sourceId === 'system') onSystemLevel?.(speech.rms);
     if (sourceId === 'system' && speech.rms > 0.001) lastSystemSignal = performance.now();
     const state = silenceState[sourceId];
     if (!state) return;
@@ -351,6 +353,7 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
         keepAudio: getKeepAudio?.() !== false,
       });
       if (session?.success === false) throw new Error(session.error);
+      sessionId = session.session.id;
       reviewSessionActive = true;
       await startStreaming();
 
@@ -372,6 +375,7 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
         await electronAPI.endInterviewSession({ addToKnowledgeBase: false }).catch(() => null);
       }
       reviewSessionActive = false;
+      sessionId = null;
     } finally {
       isStarting = false;
       recordBtn.disabled = false;
@@ -417,6 +421,7 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
       systemAudioStream?.getTracks().forEach(track => track.stop());
       mediaStream = null; systemAudioStream = null;
       reviewSessionActive = false;
+      sessionId = null;
       isStopping = false;
       recordBtn.disabled = false;
     }
@@ -460,7 +465,7 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
   }
 
   async function startStreaming() {
-    const baseSettings = { lang: langSelect.value, asrEngine: asrEngineSelect.value };
+    const baseSettings = { scene: elements.sceneSelect?.value || 'interview', coding: elements.sceneSelect?.value === 'coding', lang: langSelect.value, asrEngine: asrEngineSelect.value };
 
     let sysSource = null;
 
@@ -508,7 +513,7 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
 
     const micId = captureSystemAudio ? 'mic' : 'default';
     async function openSource(sourceId) {
-      const result = await electronAPI.startStream({ ...baseSettings, sourceId, enableSpeakerInfo: sourceId === 'default' });
+      const result = await electronAPI.startStream({ ...baseSettings, sessionId, sourceId, enableSpeakerInfo: sourceId === 'default' });
       if (!result?.success) throw new Error(result?.error || '识别引擎未启动');
       activeSources.add(sourceId);
       resetSilence(sourceId);
@@ -632,6 +637,7 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
     },
     get isPaused() { return isPaused; },
     get hasSystemAudio() { return systemAvailable(); },
+    get sessionId() { return sessionId; },
     get isRecording() { return isRecording; },
     get captureSystemAudio() { return captureSystemAudio; },
   };

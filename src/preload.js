@@ -2,6 +2,13 @@ const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('electronAPI', {
   setTheme: theme => ipcRenderer.invoke('set-theme', theme),
+  codingAction: (type, value) => ipcRenderer.invoke('coding-action', { type, value }),
+  shareInput: value => ipcRenderer.send('live-input', value),
+  onSharedInput: callback => ipcRenderer.on('live-input', (_event, value) => callback(value)),
+  onLiveAnswerSaved: callback => ipcRenderer.on('live-answer-saved', (_event, result) => callback(result)),
+  onCaptureMenu: callback => ipcRenderer.on('capture-menu', (_event, info) => callback(info)),
+  onCodingState: callback => ipcRenderer.on('coding-state', (_event, state) => callback(state)),
+  dragFloating: (phase, x, y) => ipcRenderer.send('floating-drag', phase, x, y),
   openFloating: () => ipcRenderer.invoke('open-floating'),
   getWorkspaceState: () => ipcRenderer.invoke('get-workspace-state'),
   pinFloating: pinned => ipcRenderer.invoke('pin-floating', pinned),

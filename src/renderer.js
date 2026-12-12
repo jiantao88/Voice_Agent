@@ -1,3 +1,5 @@
+import { createCodingVoice } from './lib/codingVoice.js';
+import { mountCodingPanel } from './renderer/codingPanel.js';
 import { initWorkspace } from './renderer/workspace.js';
 import { marked } from 'marked';
 import { createSegmentManager } from './renderer/segmentManager.js';
@@ -6,62 +8,12 @@ import { createAIChat } from './renderer/aiChat.js';
 import { createKnowledgeBase } from './renderer/knowledgeBase.js';
 import { createSettings } from './renderer/settings.js';
 import { createInterviewReviews } from './renderer/interviewReviews.js';
-import { shouldAutoAnswerSegment } from './renderer/autoAnswer.js';
 
 marked.setOptions({ breaks: true, gfm: true });
 
 // --- DOM 元素集合 ---
 const $ = (id) => document.getElementById(id);
-const elements = {
-  recordBtn: $('recordBtn'), recordLabel: $('recordLabel'), recordIcon: $('recordIcon'),
-  backLatestBtn: $('backLatestBtn'),
-  statusText: $('statusText'), transcriptArea: $('transcriptArea'),
-  settingsBtn: $('settingsBtn'), settingsPanel: $('settingsPanel'),
-  langSelect: $('langSelect'), audioDeviceSelect: $('audioDeviceSelect'),
-  clearTranscriptBtn: $('clearTranscriptBtn'),
-  modeCandidateBtn: $('modeCandidateBtn'), modeInterviewerBtn: $('modeInterviewerBtn'),
-  candidatePanel: $('candidatePanel'), interviewerPanel: $('interviewerPanel'),
-  acceptAnswerBtn: $('acceptAnswerBtn'), sceneSelect: $('sceneSelect'),
-  aiQuestion: $('aiQuestion'), aiResponse: $('aiResponse'), aiCitations: $('aiCitations'),
-  candidateProgress: $('candidateProgress'), interviewerProgress: $('interviewerProgress'),
-  triggerAIBtn: $('triggerAIBtn'),
-  uploadPDFBtn: $('uploadPDFBtn'), pdfList: $('pdfList'), pdfStatus: $('pdfStatus'),
-  jdInput: $('jdInput'), recommendQuestionsBtn: $('recommendQuestionsBtn'),
-  evaluateAnswerBtn: $('evaluateAnswerBtn'), interviewerResponse: $('interviewerResponse'),
-  historyList: $('historyList'), clearHistoryBtn: $('clearHistoryBtn'),
-  historyQuestion: $('historyQuestion'), historyAnswer: $('historyAnswer'), historyMeta: $('historyMeta'),
-  supportSection: $('supportSection'), supportToggle: $('supportToggle'),
-  manageKBBtn: $('manageKBBtn'), kbFullpage: $('kbFullpage'), kbBackBtn: $('kbBackBtn'),
-  kbGroupList: $('kbGroupList'), kbAddGroupBtn: $('kbAddGroupBtn'), kbFileList: $('kbFileList'),
-  kbSearchInput: $('kbSearchInput'), kbChunkList: $('kbChunkList'), kbChunkCount: $('kbChunkCount'),
-  kbAddChunkBtn: $('kbAddChunkBtn'), kbUploadBtn: $('kbUploadBtn'),
-  kbViewList: $('kbViewList'), kbViewGrid: $('kbViewGrid'),
-  kbDrawer: $('kbDrawer'), kbDrawerOverlay: $('kbDrawerOverlay'),
-  kbEditorTitle: $('kbEditorTitle'), kbEditorClose: $('kbEditorClose'),
-  kbEditorGroup: $('kbEditorGroup'), kbEditorFilename: $('kbEditorFilename'),
-  kbEditorContent: $('kbEditorContent'), kbEditorCancel: $('kbEditorCancel'),
-  kbEditorSave: $('kbEditorSave'),
-  kbAddGroupForm: $('kbAddGroupForm'), kbNewGroupPosition: $('kbNewGroupPosition'),
-  kbNewGroupDomain: $('kbNewGroupDomain'), kbNewGroupConfirm: $('kbNewGroupConfirm'),
-  kbNewGroupCancel: $('kbNewGroupCancel'),
-  kbFileAssign: $('kbFileAssign'), kbFileAssignSelect: $('kbFileAssignSelect'),
-  kbFileAssignConfirm: $('kbFileAssignConfirm'), kbReclassifyBtn: $('kbReclassifyBtn'),
-  asrEngineSelect: $('asrEngineSelect'), modelStatusItem: $('modelStatusItem'),
-  modelStatusIcon: $('modelStatusIcon'), modelStatusText: $('modelStatusText'),
-  downloadModelBtn: $('downloadModelBtn'), modelProgress: $('modelProgress'),
-  modelProgressFill: $('modelProgressFill'), modelProgressText: $('modelProgressText'),
-  ragDebugPanel: $('ragDebugPanel'), ragDebugToggle: $('ragDebugToggle'),
-  ragDebugContent: $('ragDebugContent'),
-  answerEvidence: $('answerEvidence'), answerEvidenceLabel: $('answerEvidenceLabel'),
-  systemAudioToggle: $('systemAudioToggle'), micLevel: $('micLevel'), systemLevel: $('systemLevel'), systemChannelState: $('systemChannelState'),
-  agentPanel: $('agentPanel'), agentSteps: $('agentSteps'), agentContent: $('agentContent'),
-  positionSelect: $('positionSelect'),
-  reviewSessionList: $('reviewSessionList'), reviewRefreshBtn: $('reviewRefreshBtn'),
-  reviewDetailPanel: $('reviewDetailPanel'), reviewDetailTitle: $('reviewDetailTitle'),
-  reviewDetailContent: $('reviewDetailContent'), reviewDetailClose: $('reviewDetailClose'),
-  supportHistoryTab: $('supportHistoryTab'), supportReviewTab: $('supportReviewTab'),
-  supportHistoryPanel: $('supportHistoryPanel'), supportReviewPanel: $('supportReviewPanel'),
-};
+const elements = Object.fromEntries(Array.from(document.querySelectorAll('[id]'), el => [el.id, el]));
 
 const electronAPI = window.electronAPI;
 
@@ -91,16 +43,52 @@ appearance.addEventListener('change', async event => {
 
 const settings = createSettings({ elements, electronAPI });
 
+const panel = mountCodingPanel(elements.codingPanel, electronAPI,
+  () => settings.getCurrentMode() === 'candidate' && document.body.dataset.page === 'live' && elements.settingsPanel.classList.contains('hidden'));
+const canListen = () => settings.getCurrentMode() === 'candidate' && elements.autoAnswerToggle.checked
+  && recorder.isRecording && !recorder.isPaused && !elements.recordBtn.disabled;
+const voice = createCodingVoice((text, intent) => {
+  if (!canListen()) return;
+  if (intent === 'original') panel.act('select', panel.state.rootIndex);
+  else if (intent === 'previous') panel.act('select', Math.max(0, panel.state.parentIndex));
+  else panel.act('voice', text);
+}, 160, {
+  hasParent: () => panel.state.selected >= 0,
+  warm: () => { if (canListen()) panel.act('warm'); },
+  prepare: text => { if (canListen()) panel.act('draft', text); },
+  cancel: () => panel.act('cancelDraft'),
+});
+elements.autoAnswerToggle.addEventListener('change', voice.clear);
+elements.pauseBtn.addEventListener('click', voice.clear);
+elements.codingPanel.addEventListener('coding-cleared', voice.clear);
+function configureLive() {
+  voice.clear();
+  const scene = elements.sceneSelect.value;
+  document.body.dataset.coding = String(scene === 'coding');
+  panel.act('configure', { scene, position: settings.getActivePosition() });
+}
+elements.sceneSelect.addEventListener('change', configureLive);
+elements.positionSelect.addEventListener('change', configureLive);
+electronAPI.onLiveAnswerSaved(({ question, answer }) => settings.addToHistory(question, answer));
+function requestFromTranscript(text) {
+  if (settings.getCurrentMode() === 'interviewer') return aiChat.requestAICompletion(text);
+  voice.clear();
+  panel.ask(text);
+}
+const segmentOwners = new Map();
 const segmentManager = createSegmentManager({
   elements,
-  onRequestAI: (text) => aiChat.requestAICompletion(text),
+  onClear: () => { segmentOwners.clear(); voice.clear(); },
+  onRequestAI: requestFromTranscript,
   onSegmentChange: (segment) => {
-    electronAPI.recordInterviewSegment(segment).catch(err => {
+    if (!recorder.sessionId) return;
+    if (!segmentOwners.has(segment.id)) segmentOwners.set(segment.id, recorder.sessionId);
+    if (segmentOwners.get(segment.id) !== recorder.sessionId) return;
+    electronAPI.recordInterviewSegment({ ...segment, sessionId: recorder.sessionId }).catch(err => {
       console.warn('[InterviewReview] Failed to record segment:', err);
     });
-    if ($('autoAnswerToggle').checked && recorder.isRecording && !recorder.isPaused && shouldAutoAnswerSegment(segment, settings.getCurrentMode())) {
-      aiChat.requestAICompletion(segment.text);
-    }
+    if (canListen()) voice.accept(segment);
+    else voice.clear();
   },
 });
 
@@ -110,6 +98,7 @@ const aiChat = createAIChat({
   getSelectedText: () => segmentManager.getSelectedText(),
   getCurrentMode: () => settings.getCurrentMode(),
   getActivePosition: () => settings.getActivePosition(),
+  onRequest: requestFromTranscript,
   addToHistory: (q, a) => settings.addToHistory(q, a),
 });
 
@@ -169,8 +158,13 @@ const recorder = createAudioRecorder({
   getActivePosition: () => settings.getActivePosition(),
   getCurrentMode: () => settings.getCurrentMode(),
   getKeepAudio: () => settings.getKeepAudio(),
+  onSystemLevel: voice.level,
   onReviewComplete: (result) => {
-    if (result.session) interviewReviews.showSession(result.session);
+    voice.clear();
+    if (result.session) {
+      interviewReviews.showSession(result.session);
+      electronAPI.restoreWorkspace();
+    }
   },
 });
 
@@ -225,6 +219,7 @@ document.getElementById('importAudioBtn')?.addEventListener('click', async () =>
 
 // --- IPC: 流式识别结果 ---
 electronAPI.onStreamResult((data) => {
+  if (data.sessionId != null && data.sessionId !== recorder.sessionId) return;
   const sourceId = data.sourceId || 'default';
   if (data.cumulative && Array.isArray(data.utterances) && data.utterances.length > 0) {
     segmentManager.applyCumulativeUtterances(data.utterances, sourceId);
@@ -246,6 +241,7 @@ electronAPI.onStreamResult((data) => {
 });
 
 electronAPI.onStreamError((data) => {
+  if (data.sessionId != null && data.sessionId !== recorder.sessionId) return;
   const msg = typeof data === 'string' ? data : data.message;
   recorder.reportStreamError(data.sourceId || 'default', msg);
 });
@@ -256,10 +252,10 @@ document.addEventListener('keydown', (e) => {
     if (kb.isOpen()) { kb.closeDrawer(); return; }
     if (kb.isFullpageOpen()) { elements.kbBackBtn.click(); return; }
   }
-  if (e.ctrlKey && e.key === 'Enter') {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.isComposing) {
     e.preventDefault();
     const text = segmentManager.getSelectedText();
-    if (text.trim()) aiChat.requestAICompletion(text);
+    if (text.trim()) requestFromTranscript(text);
   }
   if (e.ctrlKey && e.key === 's') {
     e.preventDefault();
@@ -278,3 +274,12 @@ interviewReviews.refreshReviewSessions();
 segmentManager.render();
 
 const workspace = initWorkspace({ elements, electronAPI, recorder, aiChat });
+panel.act('active', true);
+configureLive();
+elements.codingPanel.addEventListener('live-sources', event => aiChat.showEvidence(event.detail));
+elements.codingPanel.addEventListener('live-materials', () => elements.materialViewBtn.click());
+
+if (new URLSearchParams(location.search).has('coding')) {
+  elements.sceneSelect.value = 'coding';
+  elements.sceneSelect.dispatchEvent(new Event('change'));
+}

@@ -20,7 +20,7 @@ function sealGaps(session) {
 }
 
 function defaultSessionTitle(startedAt, scene) {
-  const name = { document: '文档讨论', court: '在线庭审' }[scene] || '面试会话';
+  const name = { coding: '算法练习', document: '文档讨论', court: '在线庭审' }[scene] || '面试会话';
   return `${name} · ${new Date(startedAt).toLocaleDateString('zh-CN')}`;
 }
 

@@ -1,11 +1,15 @@
-import { app, BrowserWindow, ipcMain, session, desktopCapturer, dialog, nativeTheme } from 'electron';
+import { app, BrowserWindow, ipcMain, screen, session, desktopCapturer, dialog, nativeTheme, shell, systemPreferences } from 'electron';
+import { createCodingDesktop } from './lib/codingDesktop.js';
+import { liveTerms } from './lib/codingVoice.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
 import { config as dotenvConfig } from 'dotenv';
 import started from 'electron-squirrel-startup';
 
-dotenvConfig({ path: path.join(app.isPackaged ? app.getPath('userData') : app.getAppPath(), '.env') });
+const configFile = process.env.VOICE_AGENT_ENV_FILE || path.join(app.isPackaged ? app.getPath('userData') : app.getAppPath(), '.env');
+dotenvConfig({ path: configFile, quiet: true });
+
 const appIcon = app.isPackaged
   ? path.join(process.resourcesPath, 'icon.png')
   : path.join(app.getAppPath(), 'assets', 'icon.png');
@@ -22,8 +26,16 @@ if (app.commandLine.hasSwitch('enable-features')) {
 const allFeatures = [existing, ...loopbackFeatures].filter(Boolean).join(',');
 app.commandLine.appendSwitch('enable-features', allFeatures);
 
-if (started) {
+const primaryInstance = !started && app.requestSingleInstanceLock();
+if (!primaryInstance) {
   app.quit();
+}
+
+function installScreenshotPicker() {
+  if (process.platform === 'darwin' && parseInt(process.getSystemVersion(), 10) >= 15) {
+    // The OS picker requires a user choice. Deny any fallback to an arbitrary screen.
+    session.defaultSession.setDisplayMediaRequestHandler((_request, done) => done({}), { useSystemPicker: true });
+  } else session.defaultSession.setDisplayMediaRequestHandler(null);
 }
 
 const macSystemAudio = createMacSystemAudio();
@@ -38,6 +50,20 @@ app.on('before-quit', () => {
 let mainWindow = null;
 let floatingWindow = null;
 let latestWorkspaceState = {};
+const coding = createCodingDesktop({
+  windows: () => [mainWindow, floatingWindow].filter(w => w && !w.isDestroyed()),
+  retrieve: async (text, options) => {
+    const { ragOrchestrator } = await import('./lib/ragOrchestrator.js');
+    return ragOrchestrator.processTranscript(text, '', { ...options, debug: true });
+  },
+  record: item => {
+    send('live-answer-saved', { question: item.label, answer: item.answer });
+    const session = interviewSessionStore.getActiveSession();
+    if (session) interviewSessionStore.recordAIInteraction({
+      question: item.label, answer: item.answer, citations: item.citations || [],
+    }, session.id);
+  },
+});
 
 const themeFile = path.join(app.getPath('userData'), 'appearance.txt');
 const windowColors = { light: '#fbfaf8', dark: '#171615' };
@@ -52,15 +78,57 @@ function restoreTheme() {
   nativeTheme.themeSource = theme;
 }
 
+function protectWindow(window) {
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', event => {
+    event.preventDefault();
+    if (/^https?:\/\//i.test(event.url)) shell.openExternal(event.url).catch(console.error);
+  });
+}
+
+let lastFloatBounds, dragOffset;
+function moveFloat(x, y) {
+  if (!floatingWindow || !Number.isFinite(x) || !Number.isFinite(y)) return;
+  const [width, height] = floatingWindow.getSize();
+  const bounds = screen.getDisplayMatching({ x, y, width, height }).workArea;
+  // Leave the grip and the restore button accessible on every display.
+  const fit = (v, min, extent, size) => Math.round(Math.max(min, Math.min(v, min + extent - size)));
+  floatingWindow.setPosition(fit(x, bounds.x, bounds.width, width), fit(y, bounds.y, bounds.height, height));
+}
+ipcMain.on('floating-drag', (event, phase, x, y) => {
+  if (!floatingWindow || event.sender !== floatingWindow.webContents) return;
+  if (phase === 'end') { dragOffset = null; return; }
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+  if (phase === 'start') {
+    const [left, top] = floatingWindow.getPosition();
+    dragOffset = { x: x - left, y: y - top };
+  } else if (phase === 'move' && dragOffset) moveFloat(x - dragOffset.x, y - dragOffset.y);
+  else if (phase === 'step') {
+    const [left, top] = floatingWindow.getPosition();
+    moveFloat(left + x, top + y);
+  }
+});
+
 function openFloatingWindow() {
   if (floatingWindow && !floatingWindow.isDestroyed()) { floatingWindow.show(); return; }
+  const area = screen.getDisplayMatching(mainWindow.getBounds()).workArea;
+  const width = Math.min(lastFloatBounds?.width || 1030, area.width);
+  const height = Math.min(lastFloatBounds?.height || 690, area.height);
   floatingWindow = new BrowserWindow({
-    icon: appIcon,
-    width: 420, height: 660, minWidth: 360, minHeight: 480,
-    title: '语音助手 · 悬浮模式', titleBarStyle: 'hiddenInset',
-    backgroundColor: windowColors[nativeTheme.themeSource], alwaysOnTop: false,
+    icon: appIcon, width, height, minWidth: 400, minHeight: 480,
+    title: '语音助手 · 悬浮模式', frame: false, movable: true, resizable: true,
+    transparent: true, backgroundColor: '#00000000', alwaysOnTop: true, show: false,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
   });
+  protectWindow(floatingWindow);
+  floatingWindow.setContentProtection(true);
+  if (lastFloatBounds) moveFloat(lastFloatBounds.x, lastFloatBounds.y);
+  floatingWindow.once('ready-to-show', () => {
+    if (!floatingWindow) return;
+    floatingWindow.show();
+    mainWindow?.hide();
+  });
+  floatingWindow.on('close', () => { lastFloatBounds = floatingWindow.getBounds(); dragOffset = null; });
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
     floatingWindow.loadURL(`${MAIN_WINDOW_VITE_DEV_SERVER_URL}?floating=1`);
   } else {
@@ -74,9 +142,15 @@ ipcMain.on('workspace-state', (event, state) => {
   latestWorkspaceState = state;
   floatingWindow?.webContents.send('workspace-state', state);
 });
+// Only the two trusted app windows exchange the unsent composer text.
+ipcMain.on('live-input', (event, value) => {
+  if (typeof value !== 'string' || value.length > 32000) return;
+  if (event.sender === mainWindow?.webContents) floatingWindow?.webContents.send('live-input', value);
+  if (event.sender === floatingWindow?.webContents) mainWindow?.webContents.send('live-input', value);
+});
 ipcMain.on('workspace-action', (event, action) => {
   if (event.sender !== floatingWindow?.webContents) return;
-  if (['record', 'pause', 'auto', 'generate', 'materials'].includes(action)) {
+  if (['record', 'pause', 'auto', 'generate', 'materials', 'request-input'].includes(action)) {
     mainWindow?.webContents.send('workspace-action', action);
   }
 });
@@ -94,21 +168,24 @@ const createWindow = () => {
     minHeight: 640,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
+      backgroundThrottling: false,
     },
     titleBarStyle: 'hiddenInset',
     backgroundColor: windowColors[nativeTheme.themeSource],
   });
 
+  protectWindow(mainWindow);
   mainWindow.webContents.on('render-process-gone', () => macSystemAudio.stop());
   mainWindow.webContents.on('did-start-navigation', ({ isMainFrame, isSameDocument }) => {
-    if (isMainFrame && !isSameDocument) macSystemAudio.stop();
+    if (isMainFrame && !isSameDocument) { macSystemAudio.stop(); coding.activate(false); }
   });
-  mainWindow.on('closed', () => { macSystemAudio.stop(); mainWindow = null; floatingWindow?.close(); latestWorkspaceState = {}; });
+  mainWindow.on('closed', () => { coding.activate(false); macSystemAudio.stop(); mainWindow = null; floatingWindow?.close(); latestWorkspaceState = {}; });
 
+  const codingStart = process.argv.includes('--coding');
   if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
-    mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
+    mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL + (codingStart ? '?coding=1' : ''));
   } else {
-    mainWindow.loadFile(path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`));
+    mainWindow.loadFile(path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`), codingStart ? { query: { coding: '1' } } : {});
   }
 };
 
@@ -212,13 +289,19 @@ const routes = {
     fs.writeFileSync(temp, theme);
     fs.renameSync(temp, themeFile);
     nativeTheme.themeSource = theme;
-    for (const win of BrowserWindow.getAllWindows()) win.setBackgroundColor(windowColors[theme]);
+    mainWindow?.setBackgroundColor(windowColors[theme]);
     return { success: true };
   },
+  'coding-action': (_ctx, payload) => coding.action(payload),
   'open-floating': async () => { openFloatingWindow(); return { success: true }; },
   'get-workspace-state': async () => latestWorkspaceState,
   'pin-floating': async (_ctx, pinned) => { floatingWindow?.setAlwaysOnTop(Boolean(pinned)); return { success: true }; },
-  'restore-workspace': async () => { mainWindow?.show(); mainWindow?.focus(); return { success: true }; },
+  'restore-workspace': async () => {
+    mainWindow?.show();
+    mainWindow?.focus();
+    floatingWindow?.close();
+    return { success: true };
+  },
   // --- 系统音频捕获 ---
   'start-mac-system-audio': async () => {
     if (process.platform !== 'darwin') return { success: false };
@@ -233,7 +316,7 @@ const routes = {
   'stop-mac-system-audio': () => macSystemAudio.stop(),
   'enable-loopback-audio': async () => {
     session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
-      if (!request.frame || request.frame !== mainWindow?.webContents.mainFrame) return callback({});
+      if (!request.audioRequested || !request.frame || request.frame !== mainWindow?.webContents.mainFrame) return callback({});
       try {
         const [screen] = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
         callback(screen ? { video: screen, audio: 'loopback' } : {});
@@ -245,24 +328,26 @@ const routes = {
   },
 
   'disable-loopback-audio': async () => {
-    session.defaultSession.setDisplayMediaRequestHandler(null);
+    installScreenshotPicker();
   },
 
   // --- ASR ---
   'start-doubao-stream': async (_ctx, settings) => {
     const sourceId = settings.sourceId || 'default';
+    const sessionId = settings.sessionId ?? interviewSessionStore.getActiveSession()?.id;
+    if (settings.sessionId && sessionId !== interviewSessionStore.getActiveSession()?.id) throw new Error('会话已切换');
     const glossary = glossaryStore.get();
     await startASR(
       {
         ...settings,
-        extraHotwords: glossaryHotwords(glossary),
+        extraHotwords: liveTerms(settings.scene, glossaryHotwords(glossary)),
         replacements: glossary.replacements,
       },
-      (result) => send('stream-result', { ...result, sourceId }),
+      (result) => send('stream-result', { ...result, sourceId, sessionId }),
       (msg) => {
-        send('stream-error', { message: msg, sourceId });
+        send('stream-error', { message: msg, sourceId, sessionId });
         const active = interviewSessionStore.getActiveSession();
-        if (!active) return;
+        if (!active || active.id !== sessionId) return;
         interviewSessionStore.recordGap(active.id, {
           source: sourceId,
           message: msg,
@@ -350,13 +435,14 @@ const routes = {
   'end-interview-session': async (_ctx, options = {}) => {
     const active = interviewSessionStore.getActiveSession();
     if (!active) return { success: false, error: 'No active interview session' };
+    coding.reset();
     const closed = closeAudio();
     if (closed?.tracks && Object.keys(closed.tracks).length) {
       interviewSessionStore.noteTracks(active.id, closed.tracks, 'saved');
     }
     const review = buildInterviewReview(active);
     const hasQuestions = Number(review.summary?.totalQuestions || 0) > 0;
-    if (!hasQuestions && !usableTurns(active.segments).length) {
+    if (!hasQuestions && !usableTurns(active.segments).length && !active.aiInteractions?.length) {
       interviewSessionStore.discardSession(active.id);
       fs.rmSync(path.join(recordingsRoot(), active.id), { recursive: true, force: true });
       return {
@@ -367,7 +453,7 @@ const routes = {
         message: '没有可保存的转写',
       };
     }
-    const knowledgeCount = !hasQuestions || options.addToKnowledgeBase === false
+    const knowledgeCount = active.scene === 'coding' || !hasQuestions || options.addToKnowledgeBase === false
       ? 0
       : await persistReviewKnowledge({ review, session: active, pineconeService });
     const session = interviewSessionStore.endSession(active.id, { review, knowledgeCount });
@@ -653,23 +739,28 @@ async function transcribeWithLocal(audioBuffer, lang) {
 // ============================================================
 
 app.whenReady().then(() => {
+  if (!primaryInstance) return;
+  if (process.argv.includes('--check-screen-access') && process.platform === 'darwin') {
+    console.log(JSON.stringify({ app: process.execPath, screen: systemPreferences.getMediaAccessStatus('screen') }));
+    app.quit();
+    return;
+  }
   restoreTheme();
   interviewSessionStore.recoverInterrupted();
   if (process.platform === 'darwin' && !app.isPackaged) app.dock.setIcon(appIcon);
   session.defaultSession.setPermissionRequestHandler(
     (webContents, permission, callback) => {
-      if (permission === 'media' || permission === 'display-capture') {
-        callback(true);
-      } else {
-        callback(false);
-      }
+      const own = webContents === mainWindow?.webContents || webContents === floatingWindow?.webContents;
+      callback(own && (permission === 'display-capture' || (permission === 'media' && webContents === mainWindow?.webContents)));
     }
   );
 
+  installScreenshotPicker();
   createWindow();
   pineconeService.load();
   registerIPC(routes);
 
+  app.on('second-instance', () => { const win = floatingWindow || mainWindow; win?.show(); win?.focus(); });
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       createWindow();

@@ -1,6 +1,9 @@
 import { applyReplacements } from './glossary.js';
 
 const TERM_RULES = [
+  { pattern: /^该定(?=(?:一个|一组|两个|若干|任意).{0,12}(?:数组|整数|字符串|链表|矩阵|节点))/u, replacement: '给定' },
+  { pattern: /(?:2|二)分(查找|搜索|法求)/gu, replacement: '二分$1' },
+  { pattern: /(?:生序|升续)(?=(?:的)?(?:整数|整型|有序)?(?:数组|数列|排序|列表|排列))/gu, replacement: '升序' },
   {
     pattern: /\b(?:replnitive|replinitive|replenitive|reactnative)\b/giu,
     replacement: 'React Native',

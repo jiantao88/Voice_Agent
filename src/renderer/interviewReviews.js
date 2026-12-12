@@ -184,6 +184,13 @@ export function createInterviewReviews({ elements, electronAPI, showReport }) {
     if (tab === 'summary') reviewDetailContent.innerHTML = buildReportSummaryHTML(selected, pending.has(selected.id), errors.get(selected.id));
     else if (tab === 'transcript') reviewDetailContent.innerHTML = transcriptHTML(selected, errors.get(selected.id));
     else reviewDetailContent.innerHTML = buildReviewDetailHTML(selected);
+    if (tab === 'summary' && selected.scene === 'coding' && selected.aiInteractions?.length) {
+      const answers = document.createElement('section');
+      answers.className = 'report-section';
+      answers.innerHTML = '<h2>算法练习记录</h2>' + selected.aiInteractions.map((turn, i) =>
+        `<details><summary>${i + 1} · ${escapeHTML(turn.question)}</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${escapeHTML(turn.answer)}</pre></details>`).join('');
+      reviewDetailContent.prepend(answers);
+    }
   }
 
   function showSession(session) {
