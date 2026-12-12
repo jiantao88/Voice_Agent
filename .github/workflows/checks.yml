@@ -1,0 +1,19 @@
+name: Checks
+on: [push, pull_request]
+jobs:
+  verify:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Check tracked graph state
+        run: |
+          files=$(git ls-files -- .graphify/branch.json .graphify/worktree.json .graphify/needs_update .graphify/cache)
+          if [[ -n "$files" ]]; then echo "$files"; exit 1; fi
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run test:ui

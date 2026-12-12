@@ -1,6 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { InterviewSessionStore } from '../src/lib/interviewSessionStore.js';
 
@@ -133,4 +133,86 @@ describe('InterviewSessionStore', () => {
     });
     expect(store.getSession(session.id).gaps[0]).toMatchObject({ source: 'mic', startMs: 1200, endMs: 4000 });
   });
+});
+
+it('keeps the previous committed state if SQLite rejects a write', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'voice-sql-failure-'));
+  const storePath = path.join(dir, 'sessions.db');
+  const store = new InterviewSessionStore({ storePath });
+  try {
+    const session = store.startSession();
+    store.recordSegment({ id: 'a', text: '原稿' });
+    const { saveSession } = store.database;
+    store.database.saveSession = () => { throw Error('SQLITE_FULL'); };
+    expect(() => store.recordSegment({ id: 'a', text: '未写入' })).toThrow('SQLITE_FULL');
+    expect(store.getActiveSession().segments[0].text).toBe('原稿');
+    expect(store.getSession(session.id).segments).toHaveLength(1);
+    expect(store.database.saveSession).not.toBe(saveSession);
+  } finally { store.database?.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('removes segments by ID only and keeps later segments ordered after restart', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'voice-seq-'));
+  const storePath = path.join(dir, 'sessions.db');
+  const store = new InterviewSessionStore({ storePath });
+  try {
+    const session = store.startSession();
+    for (const id of ['a', 'b', 'c']) store.recordSegment({ id, text: id });
+    store.recordSegment({ id: 'b', action: 'remove' });
+    store.recordSegment({ id: 'd', text: 'd' });
+    const reopened = new InterviewSessionStore({ storePath });
+    try { expect(reopened.getSession(session.id).segments.map(s => s.id)).toEqual(['a', 'c', 'd']); }
+    finally { reopened.database.close(); }
+  } finally { store.database?.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('lists migrated histories without loading details and recovers only unfinished sessions', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'voice-history-'));
+  const legacy = path.join(dir, 'sessions.json');
+  const sessions = ['audio', 'emoji', 'space', 'no-review', 'review', 'unfinished'].map(id => ({
+    id, title: id, endedAt: id === 'unfinished' ? '' : '2026-01-01',
+    position: '', mode: '', startedAt: '', knowledgeCount: 0,
+    review: id === 'no-review' ? null : { summary: { totalQuestions: Number(id === 'review') } },
+    segments: [{ id: '1', text: id === 'emoji' ? '🦊' : '\u3000甲\t' }],
+    tracks: id === 'audio' ? { system: { bytes: 6 } } : {},
+  }));
+  writeFileSync(legacy, JSON.stringify({ activeSessionId: 'unfinished', sessions }));
+  const expected = new InterviewSessionStore({ storePath: legacy }).listSessions();
+  const store = new InterviewSessionStore({ storePath: path.join(dir, 'sessions.db') });
+  try {
+    expect(store.listSessions()).toEqual(expected);
+    expect(expected.map(s => s.id)).toEqual(['audio', 'emoji', 'review']);
+    const loaded = [];
+    const read = store.database.loadSession;
+    store.database.loadSession = id => { loaded.push(id); return read(id); };
+    expect(store.listSessions()).toEqual(expected);
+    expect(loaded).toEqual([]);
+    store.recoverInterrupted(undefined, { includePrevious: false });
+    expect(loaded).toEqual(['unfinished']);
+    expect(store.getActiveSession()).toBeNull();
+    expect(store.getSession('emoji').segments[0].text).toBe('🦊');
+    expect(store.discardSession('review')).toBe(true);
+    expect(store.listSessions().map(s => s.id)).toEqual(['audio', 'emoji']);
+  } finally { store.database?.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('can retry recovery after the second audio track inspection fails', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'voice-recovery-retry-'));
+  const storePath = path.join(dir, 'sessions.db');
+  const store = new InterviewSessionStore({ storePath });
+  const reader = new InterviewSessionStore({ storePath });
+  try {
+    const live = store.startSession();
+    const imported = store.startSession({}, { detached: true });
+    expect(reader.recordAIInteraction({ answer: '已记录' }).id).toBe(live.id);
+    expect(() => reader.recoverInterrupted(session => {
+      if (session.id === live.id) throw Error('I/O');
+    })).toThrow('I/O');
+    expect(reader.getSession(imported.id).endedAt).toBe('');
+    expect(reader.getActiveSession().id).toBe(live.id);
+    expect(reader.recoverInterrupted().map(s => s.id)).toEqual([imported.id, live.id]);
+    expect(reader.getSession(live.id).aiInteractions[0].answer).toBe('已记录');
+  } finally {
+    store.database?.close(); reader.database?.close(); rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -15,6 +15,12 @@ function createElement(tagName) {
     },
     setAttribute(name, value) { element.attrs[name] = value; },
     addEventListener() {},
+    insertBefore(child, before) {
+      const previous = element.children.indexOf(child);
+      if (previous >= 0) element.children.splice(previous, 1);
+      element.children.splice(before ? element.children.indexOf(before) : element.children.length, 0, child);
+    },
+    removeChild(child) { element.children.splice(element.children.indexOf(child), 1); },
     appendChild(child) {
       element.children.push(child);
       return child;
@@ -118,6 +124,34 @@ describe('projectCumulativeUtterances', () => {
     ]);
     expect(next.currentSegmentId).toBe(next.segments[2].id);
     expect(next.segments[2].finalized).toBe(false);
+  });
+
+  it('revises the last bound turn without copying the earlier segments', () => {
+    const utterances = Array.from({ length: 20 }, (_, index) => ({
+      text: `句子${index}`, definite: index < 19, speaker: String(index % 2),
+    }));
+    const first = projectCumulativeUtterances({ segments: [], utterances, nextId: 0, timestamp: 't' });
+    const revised = utterances.map((item, index) => index === 19 ? { ...item, text: '改最后一句' } : item);
+    const next = projectCumulativeUtterances({
+      segments: first.segments,
+      utteranceSegmentIds: first.utteranceSegmentIds,
+      nextId: first.nextId,
+      timestamp: 't',
+      utterances: revised,
+    });
+    expect(next.segments[19].text).toBe('改最后一句');
+    expect(next.segments[0]).toBe(first.segments[0]);
+    expect(next.events.map(event => event.action)).toEqual(['update']);
+    const middle = utterances.map((item, index) => index === 3 ? { ...item, text: '改中间一句' } : item);
+    const edited = projectCumulativeUtterances({
+      segments: first.segments,
+      utteranceSegmentIds: first.utteranceSegmentIds,
+      nextId: first.nextId,
+      timestamp: 't',
+      utterances: middle,
+    });
+    expect(edited.segments[3].text).toBe('改中间一句');
+    expect(edited.segments[19].text).toBe('句子19');
   });
 });
 
@@ -289,4 +323,21 @@ describe('createSegmentManager speaker turns', () => {
       'candidate',
     ]);
   });
+});
+
+it('reuses unchanged transcript rows across corrections and keeps ASR audio timestamps', () => {
+  const original = globalThis.document;
+  try {
+    globalThis.document = { createElement };
+    const area = createElement('main');
+    const events = [];
+    const manager = createSegmentManager({ elements: { transcriptArea: area }, onSegmentChange: s => events.push(s) });
+    const first = { text: '保留原位', definite: true, startMs: 0, endMs: 500 };
+    manager.applyCumulativeUtterances([first]);
+    const row = area.children[0];
+    manager.applyCumulativeUtterances([first, { text: '正在识别', definite: false }]);
+    manager.applyCumulativeUtterances([first, { text: '识别完成', definite: true }]);
+    expect(area.children[0]).toBe(row);
+    expect(events.find(s => s.action === 'finalize')).toMatchObject({ audioStartMs: 0, audioEndMs: 500 });
+  } finally { globalThis.document = original; }
 });

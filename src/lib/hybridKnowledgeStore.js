@@ -103,7 +103,22 @@ export class HybridKnowledgeStore {
     return this.#upsertChunk(data);
   }
 
-  replaceAll(chunks) {
+  get revision() { return this.#getMeta('source_revision'); }
+
+  setRevision(revision) {
+    this.#assertLoaded();
+    this.#setMeta('source_revision', revision);
+  }
+
+  applyChanges(upserts, removed, revision, metadataOnly = false) {
+    this.db.transaction(() => {
+      for (const id of removed) this.deleteChunk(id);
+      for (const chunk of upserts) this.#writeChunk(chunk, metadataOnly);
+      this.#setMeta('source_revision', revision);
+    })();
+  }
+
+  replaceAll(chunks, revision = '') {
     this.#assertLoaded();
     const embeddings = chunks.map(chunk => normalizeEmbedding(chunk.embedding)).filter(Boolean);
     const dimension = embeddings[0]?.length || this.dimension;
@@ -117,6 +132,7 @@ export class HybridKnowledgeStore {
       this.dimension = null;
       if (dimension) this.#ensureVectorTable(dimension);
       for (const chunk of chunks) this.#writeChunk(chunk);
+      this.#setMeta('source_revision', revision);
     });
     tx();
   }
@@ -127,18 +143,20 @@ export class HybridKnowledgeStore {
     return this.getChunkById(data.id);
   }
 
-  #writeChunk(data) {
+  #writeChunk(data, metadataOnly = false) {
     const now = Date.now();
     const embedding = normalizeEmbedding(data.embedding);
     const existing = this.db.prepare('SELECT rowid, vectorRowid FROM chunks WHERE id = ?').get(data.id);
-    if (existing?.vectorRowid) {
-      this.db.prepare('DELETE FROM vec_chunks WHERE rowid = ?').run(existing.vectorRowid);
-    }
-
-    let vectorRowid = null;
-    if (embedding) {
-      this.#ensureVectorTable(embedding.length);
-      vectorRowid = Number(this.db.prepare('INSERT INTO vec_chunks(embedding) VALUES (?)').run(toVecParam(embedding)).lastInsertRowid);
+    const reuseVector = metadataOnly && existing?.vectorRowid;
+    let vectorRowid = reuseVector ? existing.vectorRowid : null;
+    if (!reuseVector) {
+      if (existing?.vectorRowid) {
+        this.db.prepare('DELETE FROM vec_chunks WHERE rowid = ?').run(existing.vectorRowid);
+      }
+      if (embedding && (!this.dimension || this.dimension === embedding.length)) {
+        this.#ensureVectorTable(embedding.length);
+        vectorRowid = Number(this.db.prepare('INSERT INTO vec_chunks(embedding) VALUES (?)').run(toVecParam(embedding)).lastInsertRowid);
+      }
     }
 
     this.db.prepare(`
@@ -185,6 +203,7 @@ export class HybridKnowledgeStore {
       vectorRowid,
     });
 
+    if (metadataOnly && existing) return;
     const row = this.db.prepare('SELECT rowid FROM chunks WHERE id = ?').get(data.id);
     this.db.prepare('DELETE FROM fts_chunks WHERE rowid = ?').run(row.rowid);
     this.db.prepare('INSERT INTO fts_chunks(rowid, content, filename, techPoint) VALUES (?, ?, ?, ?)').run(
@@ -267,7 +286,7 @@ export class HybridKnowledgeStore {
 
   #searchVector(queryEmbedding, limit) {
     const embedding = normalizeEmbedding(queryEmbedding);
-    if (!embedding || !this.#hasVectorTable()) return [];
+    if (!embedding || this.dimension !== embedding.length || !this.#hasVectorTable()) return [];
     return this.db.prepare(`
       SELECT c.id, c.filename, c.content, c.position, c.domain, c.sourceType,
              c.page, c.startPage, c.endPage, c.heading, c.type, c.techPoint, c.category,

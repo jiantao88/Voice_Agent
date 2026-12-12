@@ -22,7 +22,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // 豆包流式识别
   startStream: (settings) => ipcRenderer.invoke('start-doubao-stream', settings),
-  sendChunk: (pcmData, isLast, sourceId) => ipcRenderer.invoke('send-audio-chunk', pcmData, isLast, sourceId),
+  sendChunk: (pcmData, isLast, sourceId, sessionId) => ipcRenderer.invoke('send-audio-chunk', pcmData, isLast, sourceId, sessionId),
   stopStream: (sourceId) => ipcRenderer.invoke('stop-doubao-stream', sourceId),
   onStreamResult: (callback) => ipcRenderer.on('stream-result', (_event, value) => callback(value)),
   onStreamError: (callback) => ipcRenderer.on('stream-error', (_event, value) => callback(value)),

@@ -1,4 +1,4 @@
-class ConversationBuffer {
+export class ConversationBuffer {
   constructor(maxTurns = 6) {
     this.turns = [];
     this.maxTurns = maxTurns;
@@ -31,5 +31,3 @@ class ConversationBuffer {
     this.turns = [];
   }
 }
-
-export const conversationBuffer = new ConversationBuffer();

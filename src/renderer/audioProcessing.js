@@ -8,14 +8,14 @@ export function shouldRebuildSystemAudioContext(currentRate, trackRate) {
   return Math.abs(currentRate - trackRate) >= 1;
 }
 
-export function resampleForASR(samples, fromRate, toRate) {
+export function resampleForASR(samples, fromRate, toRate, count) {
   if (!(samples instanceof Float32Array)) {
     samples = Float32Array.from(samples || []);
   }
   if (samples.length === 0 || !fromRate || !toRate) return new Float32Array();
   if (fromRate === toRate) return samples;
 
-  const outputLength = Math.max(1, Math.round(samples.length * toRate / fromRate));
+  const outputLength = count ?? Math.max(1, Math.round(samples.length * toRate / fromRate));
   const output = new Float32Array(outputLength);
 
   if (fromRate < toRate) {
@@ -32,7 +32,7 @@ export function resampleForASR(samples, fromRate, toRate) {
 
   // Average every source interval before reducing the sample rate. This simple
   // low-pass filter avoids the aliasing caused by taking every Nth sample.
-  const ratio = fromRate / toRate;
+  const ratio = samples.length / outputLength;
   for (let i = 0; i < outputLength; i++) {
     const start = i * ratio;
     const end = Math.min(samples.length, (i + 1) * ratio);
@@ -55,6 +55,74 @@ export function resampleForASR(samples, fromRate, toRate) {
   }
 
   return output;
+}
+
+// Keep one 50 ms frame per capture node. Round on the stream timeline so
+// 128-sample AudioWorklet quanta and larger fallback callbacks produce the same PCM.
+export function createPcmFramer(rate, send) {
+  const buffer = new Float32Array(Math.ceil(rate / 20));
+  let frame = 0, consumed = 0, produced = 0, used = 0;
+  function emit() {
+    const count = used;
+    consumed += count;
+    const end = Math.round(consumed * 16000 / rate);
+    const need = end - produced;
+    let pcm = null;
+    if (need > 0) {
+      const samples = resampleForASR(buffer.subarray(0, count), rate, 16000, need);
+      pcm = new Int16Array(samples.length);
+      for (let i = 0; i < samples.length; i++) {
+        const value = Math.max(-1, Math.min(1, samples[i]));
+        pcm[i] = value < 0 ? value * 32768 : value * 32767;
+      }
+    }
+    produced = end;
+    used = 0;
+    frame += 1;
+    if (pcm) send(pcm);
+  }
+  return {
+    push(samples) {
+      for (let offset = 0; offset < samples.length;) {
+        const target = Math.round((frame + 1) * rate / 20) - consumed;
+        const size = Math.min(target - used, samples.length - offset);
+        if (size <= 0) break;
+        buffer.set(samples.subarray(offset, offset + size), used);
+        used += size;
+        offset += size;
+        if (used === target) emit();
+      }
+    },
+    flush() {
+      if (used) emit();
+      frame = consumed = produced = used = 0;
+    },
+  };
+}
+
+// Holds PCM that arrives before its recognizer is ready. The cap keeps the
+// newest audio so a long model load cannot pin an unbounded recording.
+export function createAudioQueue(maxSamples) {
+  const queues = new Map();
+  return {
+    push(id, pcm) {
+      let queue = queues.get(id);
+      if (!queue) queues.set(id, queue = []);
+      queue.push(pcm);
+      let samples = 0;
+      for (const chunk of queue) samples += chunk.length;
+      while (samples > maxSamples && queue.length > 1) {
+        samples -= queue[0].length;
+        queue.shift();
+      }
+    },
+    drain(id) {
+      const queue = queues.get(id) || [];
+      queues.delete(id);
+      return queue;
+    },
+    clear() { queues.clear(); },
+  };
 }
 
 const VIRTUAL_INPUT = [

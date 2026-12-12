@@ -91,6 +91,11 @@ typings/
 # Electron-Forge
 out/
 
+.graphify/branch.json
+.graphify/worktree.json
+.graphify/needs_update
+.graphify/cache/
+
 # Local IDE and generated indexes
 .codegraph/
 .idea/

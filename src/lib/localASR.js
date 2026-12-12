@@ -8,9 +8,6 @@ function emitResult(instance, text, definite, isLast) {
     utterances: [{ text, definite }],
     isLast,
   }, { replacements: instance.replacements });
-  if (definite && result.text !== text) {
-    console.log(`[LocalASR] normalized: "${text}" -> "${result.text}"`);
-  }
   instance.resultCallback?.(result);
 }
 
@@ -52,7 +49,6 @@ export function startLocal(lang, onResult, onError, options = {}) {
     resultCallback: onResult,
     errorCallback: onError,
     replacements: options.replacements || [],
-    chunkCount: 0,
   };
   console.log('[LocalASR] Started');
   return instance;
@@ -79,11 +75,6 @@ export function feedAudioLocal(instance, pcmDataInt16, isLast) {
       const text = result.text?.trim() || '';
 
       if (text) {
-        if (instance.chunkCount % 20 === 0) {
-          console.log(`[LocalASR] chunk #${instance.chunkCount}, text: "${text.substring(0, 50)}"`);
-        }
-        instance.chunkCount++;
-
         const isEndpoint = recognizer.isEndpoint(stream);
 
         emitResult(instance, text, isEndpoint, false);
@@ -101,23 +92,26 @@ export function feedAudioLocal(instance, pcmDataInt16, isLast) {
   }
 }
 
-export function transcribePcmLocal(pcmDataInt16, signal) {
-  let text = '';
+export async function transcribePcmLocal(pcmDataInt16, signal) {
+  const turns = [];
+  let interim = '';
   let failed = '';
   const instance = startLocal('zh', result => {
-    if (result?.text) text = result.text;
+    if (result.utterances?.at(-1)?.definite) { turns.push(result.text); interim = ''; }
+    else interim = result.text;
   }, message => { failed = message; });
   const size = 1600;
-  for (let offset = 0; offset < pcmDataInt16.length; offset += size) {
-    if (signal?.aborted) {
-      stopLocal(instance);
-      throw new Error('已取消');
+  try {
+    for (let offset = 0; offset < pcmDataInt16.length; offset += size) {
+      signal?.throwIfAborted();
+      feedAudioLocal(instance, pcmDataInt16.subarray(offset, offset + size), false);
+      if (failed) throw new Error(failed);
+      if ((offset / size) % 5 === 0) await new Promise(resolve => setImmediate(resolve));
     }
-    feedAudioLocal(instance, pcmDataInt16.subarray(offset, offset + size), false);
-  }
-  stopLocal(instance);
+  } finally { stopLocal(instance); }
+  signal?.throwIfAborted();
   if (failed) throw new Error(failed);
-  return text;
+  return [...turns, interim].filter(Boolean).join(' ');
 }
 
 export function stopLocal(instance) {

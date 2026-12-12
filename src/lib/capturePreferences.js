@@ -1,52 +1,21 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { app } from 'electron';
-
-function defaultStorePath() {
-  const baseDir = app?.getPath ? app.getPath('userData') : process.cwd();
-  return path.join(baseDir, 'capture-preferences.json');
-}
+import { readJson, userFile, writeAtomic } from './jsonFile.js';
 
 export function sanitizeCapturePreferences(input = {}) {
   return { keepSessionAudio: input.keepSessionAudio !== false };
 }
 
 export class CapturePreferences {
-  constructor({ storePath } = {}) {
-    this.storePath = storePath;
-    this.preferences = null;
-  }
+  constructor({ storePath } = {}) { this.storePath = storePath; }
 
   get() {
-    this.#load();
-    return { ...this.preferences };
+    const data = readJson(this.storePath || userFile('capture-preferences.json'), {});
+    return sanitizeCapturePreferences(data);
   }
 
   save(input) {
-    this.preferences = sanitizeCapturePreferences(input);
-    const file = this.#path();
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    const temp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(temp, JSON.stringify(this.preferences));
-    fs.renameSync(temp, file);
-    return this.get();
-  }
-
-  #path() {
-    if (!this.storePath) this.storePath = defaultStorePath();
-    return this.storePath;
-  }
-
-  #load() {
-    if (this.preferences) return;
-    try {
-      const file = this.#path();
-      this.preferences = fs.existsSync(file)
-        ? sanitizeCapturePreferences(JSON.parse(fs.readFileSync(file, 'utf8')))
-        : sanitizeCapturePreferences();
-    } catch {
-      this.preferences = sanitizeCapturePreferences();
-    }
+    const prefs = sanitizeCapturePreferences(input);
+    writeAtomic(this.storePath || userFile('capture-preferences.json'), JSON.stringify(prefs));
+    return prefs;
   }
 }
 

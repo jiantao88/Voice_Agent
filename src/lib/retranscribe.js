@@ -22,10 +22,6 @@ function segmentsForSource(session, source) {
   });
 }
 
-function audioSlice(pcm, startMs, endMs, sampleRate) {
-  return slicePcm(pcm, startMs, endMs, sampleRate);
-}
-
 async function writeText(target, audio, engine, source, transcribe) {
   const text = cleanText(await transcribe(audio, { engine, source }));
   if (!text) return false;
@@ -68,22 +64,21 @@ export async function retranscribeSessionAudio({
   transcribe,
 }) {
   if (!session) throw new Error('没有找到会话');
-  const wanted = trackSource(source || 'mic');
-  const track = session.tracks?.[source === 'system' ? 'system' : wanted] || session.tracks?.[wanted];
+  const selected = segmentId !== '' ? session.segments?.find(s => String(s.id) === String(segmentId)) : null;
+  if (segmentId !== '' && !selected) throw new Error('没有找到这段转写');
+  const wanted = trackSource(selected ? selected.source : source);
+  const track = session.tracks?.[wanted];
   if (!track) throw new Error('这场会话没有保存音频');
   const pcm = readTrackPcm(track);
   if (!pcm.length) throw new Error('这场会话没有保存音频');
   const sampleRate = track.sampleRate || 16000;
-  const targets = segmentId
-    ? (session.segments || []).filter(segment => String(segment.id) === String(segmentId))
-    : segmentsForSource(session, wanted);
-  if (segmentId && !targets.length) throw new Error('没有找到这段转写');
+  const targets = selected ? [selected] : segmentsForSource(session, wanted);
   const timed = targets.filter(hasRange);
   if (!timed.length) throw new Error('这些转写没有对应的音频时间，无法逐段重转');
 
   let updated = 0;
   for (const target of timed) {
-    const audio = audioSlice(pcm, target.audioStartMs, target.audioEndMs, sampleRate);
+    const audio = slicePcm(pcm, target.audioStartMs, target.audioEndMs, sampleRate);
     if (audio.length < 160) continue;
     if (await writeText(target, audio, engine, wanted, transcribe)) updated += 1;
   }

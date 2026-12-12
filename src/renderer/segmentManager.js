@@ -1,5 +1,5 @@
 import { createTranscriptEchoGate } from './transcriptEcho.js';
-import { replacementPattern } from '../lib/glossary.js';
+import { replaceAll } from '../lib/glossary.js';
 
 function speakerIdFromUtterance(utterance) {
   const speaker = utterance?.speaker;
@@ -7,8 +7,63 @@ function speakerIdFromUtterance(utterance) {
   return String(speaker);
 }
 
-function segmentClock() {
-  return new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+const clockFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+function segmentClock() { return clockFormat.format(Date.now()); }
+
+function sameBinding(segment, utterance) {
+  const text = utterance?.text || '';
+  if (!segment || !text.trim()) return false;
+  const speaker = speakerIdFromUtterance(utterance);
+  const definite = Boolean(utterance.definite);
+  if (segment.text !== text) return false;
+  if (speaker !== null && segment.speaker !== speaker) return false;
+  if (Boolean(segment.finalized) !== definite) return false;
+  if (utterance.startMs != null && (segment.startMs !== utterance.startMs || segment.endMs !== utterance.endMs)) return false;
+  return true;
+}
+
+function projectTailUpdate({
+  segments = [],
+  utteranceSegmentIds = [],
+  utterances = [],
+  nextId = 0,
+}) {
+  const count = utterances.length;
+  if (!count || count !== utteranceSegmentIds.length || segments.length !== count) return null;
+  for (let i = 0; i < count - 1; i++) {
+    if (segments[i]?.id !== utteranceSegmentIds[i] || !sameBinding(segments[i], utterances[i])) return null;
+  }
+  const current = segments[count - 1];
+  const utterance = utterances[count - 1];
+  if (current?.id !== utteranceSegmentIds[count - 1]) return null;
+  const text = utterance?.text || '';
+  if (!text.trim()) return null;
+  const speaker = speakerIdFromUtterance(utterance);
+  const definite = Boolean(utterance.definite);
+  const wasFinal = Boolean(current.finalized);
+  const changed = !sameBinding(current, utterance);
+  const currentSegmentId = !definite ? current.id : null;
+  if (!changed) {
+    return { segments, utteranceSegmentIds, currentSegmentId, nextId, events: [] };
+  }
+  const segment = { ...current, text, finalized: definite };
+  if (utterance.startMs != null) {
+    segment.startMs = utterance.startMs;
+    segment.endMs = utterance.endMs;
+  }
+  if (speaker !== null) segment.speaker = speaker;
+  const nextSegments = segments.slice();
+  nextSegments[count - 1] = segment;
+  return {
+    segments: nextSegments,
+    utteranceSegmentIds,
+    currentSegmentId,
+    nextId,
+    events: [{
+      action: definite && !wasFinal ? 'finalize' : 'update',
+      segment: { ...segment },
+    }],
+  };
 }
 
 export function projectCumulativeUtterances({
@@ -20,7 +75,10 @@ export function projectCumulativeUtterances({
   nextId = 0,
   timestamp = '',
 }) {
-  const nextSegments = segments.map(segment => ({ ...segment }));
+  const tail = projectTailUpdate({ segments, utteranceSegmentIds, utterances, nextId });
+  if (tail) return tail;
+  const nextSegments = segments.slice();
+  const byId = new Map(nextSegments.map((segment, index) => [segment.id, index]));
   const ids = utteranceSegmentIds.slice();
   const events = [];
   let idCounter = nextId;
@@ -35,11 +93,11 @@ export function projectCumulativeUtterances({
     const speaker = speakerIdFromUtterance(utterance);
     const definite = Boolean(utterance.definite);
     let segment = ids[index] != null
-      ? nextSegments.find(item => item.id === ids[index]) || null
+      ? nextSegments[byId.get(ids[index])] || null
       : null;
 
     if (!segment && placeholderId != null) {
-      const placeholder = nextSegments.find(item => item.id === placeholderId);
+      const placeholder = nextSegments[byId.get(placeholderId)];
       if (placeholder && !placeholder.text.trim()) {
         segment = placeholder;
         placeholderId = null;
@@ -56,6 +114,7 @@ export function projectCumulativeUtterances({
         source: sourceId,
         finalized: false,
       };
+      byId.set(segment.id, nextSegments.length);
       nextSegments.push(segment);
       ids[index] = segment.id;
       created = true;
@@ -66,6 +125,8 @@ export function projectCumulativeUtterances({
       || (speaker !== null && segment.speaker !== speaker)
       || wasFinal !== definite
       || (utterance.startMs != null && (segment.startMs !== utterance.startMs || segment.endMs !== utterance.endMs));
+    if (!created && !changed) return;
+    if (!created) nextSegments[byId.get(segment.id)] = segment = { ...segment };
     if (utterance.startMs != null) {
       segment.startMs = utterance.startMs;
       segment.endMs = utterance.endMs;
@@ -250,9 +311,19 @@ export function createSegmentManager({ elements, onRequestAI, onSegmentChange, o
     segmentIdCounter = projected.nextId;
     state.cumulative = true;
     state.utteranceSegmentIds = projected.utteranceSegmentIds;
+    const previousCurrent = state.currentSegmentId;
     state.currentSegmentId = projected.currentSegmentId;
     for (const event of projected.events) emitSegmentChange(event.action, event.segment);
-    render();
+    if (!echoGate && projected.events.every(({ segment }) => rows.has(segment.id) && visible(segment))) {
+      const follow = isFollowing();
+      if (previousCurrent !== state.currentSegmentId && rows.has(previousCurrent)) {
+        const row = rows.get(previousCurrent);
+        updateRow(row, row.segment);
+      }
+      for (const { segment } of projected.events) updateRow(rows.get(segment.id), segment);
+      if (follow && projected.events.length) pinToBottom();
+      elements.backLatestBtn?.classList.toggle('hidden', follow);
+    } else render();
   }
 
   function clear() {
@@ -302,86 +373,129 @@ export function createSegmentManager({ elements, onRequestAI, onSegmentChange, o
       speaker: role === 'interviewer' ? 'interviewer' : 'candidate',
       text: seg.text || '',
       timestamp: seg.timestamp,
+      audioStartMs: seg.startMs,
+      audioEndMs: seg.endMs,
       finalized: Boolean(seg.finalized),
     });
   }
 
-  function render() {
-    const followLatest = transcriptArea.scrollHeight - transcriptArea.scrollTop - transcriptArea.clientHeight < 80;
-    const previousScroll = transcriptArea.scrollTop;
-    if (!segments.some(visible)) {
-      transcriptArea.innerHTML = '<div class="empty-state compact"><div class="empty-title">等待语音输入</div><div class="empty-copy">开启系统声音后，双方的发言会分别显示在这里。</div></div>';
-      return;
+  const rows = new Map();
+  let empty = false;
+  let stickToBottom = true;
+  let pinning = false;
+  transcriptArea.addEventListener?.('scroll', () => {
+    if (pinning) return;
+    const height = transcriptArea.scrollHeight;
+    const top = transcriptArea.scrollTop;
+    const client = transcriptArea.clientHeight;
+    if ([height, top, client].every(Number.isFinite)) stickToBottom = height - top - client < 80;
+  }, { passive: true });
+
+  function pinToBottom() {
+    pinning = true;
+    transcriptArea.scrollTop = transcriptArea.scrollHeight;
+    pinning = false;
+    stickToBottom = true;
+  }
+  function makeRow(id) {
+    const div = document.createElement('div');
+    div.tabIndex = 0;
+    div.setAttribute('role', 'button');
+    const header = document.createElement('div');
+    header.className = 'segment-header';
+    const time = document.createElement('span');
+    time.className = 'segment-time';
+    header.appendChild(time);
+    const text = document.createElement('span');
+    text.className = 'segment-text';
+    div.appendChild(header);
+    div.appendChild(text);
+    const row = { div, header, time, text };
+    const select = () => {
+      if (isCurrentSegment(id) && !row.segment.finalized) return;
+      selectedSegmentId = selectedSegmentId === id ? null : id;
+      render();
+    };
+    div.addEventListener('click', select);
+    div.addEventListener('keydown', event => {
+      if (event.target !== div || !['Enter', ' '].includes(event.key)) return;
+      event.preventDefault();
+      select();
+    });
+    return row;
+  }
+
+  function updateRow(row, seg) {
+    row.segment = seg;
+    const role = getSpeakerRole(seg);
+    const classes = ['segment'];
+    if (role) classes.push('speaker-' + role);
+    if (seg.id === selectedSegmentId) classes.push('selected');
+    if (!seg.finalized && isCurrentSegment(seg.id)) classes.push('recording');
+    const className = classes.join(' ');
+    if (row.div.className !== className) row.div.className = className;
+    if (row.text.textContent !== seg.text) row.text.textContent = seg.text;
+    if (row.time.textContent !== seg.timestamp) row.time.textContent = seg.timestamp;
+    if (role) {
+      if (!row.speaker) {
+        row.speaker = document.createElement('span');
+        row.speaker.className = 'segment-speaker';
+        row.header.insertBefore(row.speaker, row.time);
+      }
+      const label = role === 'me' ? '我' : (elements.sceneSelect?.value || 'interview') === 'interview' ? '面试官' : '对方';
+      if (row.speaker.textContent !== label) row.speaker.textContent = label;
+    } else if (row.speaker) {
+      row.header.removeChild(row.speaker);
+      row.speaker = null;
     }
-
-    transcriptArea.innerHTML = '';
-    for (const seg of segments) {
-      if (!visible(seg)) continue;
-      const div = document.createElement('div');
-      div.className = 'segment';
-      div.tabIndex = 0;
-      div.setAttribute('role', 'button');
-      if (seg.id === selectedSegmentId) div.classList.add('selected');
-      const isCurrent = isCurrentSegment(seg.id);
-      if (isCurrent && !seg.finalized) div.classList.add('recording');
-
-      const role = getSpeakerRole(seg);
-      if (role === 'me') div.classList.add('speaker-me');
-      else if (role === 'interviewer') div.classList.add('speaker-interviewer');
-
-      const header = document.createElement('div');
-      header.className = 'segment-header';
-
-      if (role) {
-        const speaker = document.createElement('span');
-        speaker.className = 'segment-speaker';
-        speaker.textContent = role === 'me' ? '我' : (!elements.sceneSelect || elements.sceneSelect.value === 'interview' ? '面试官' : '对方');
-        header.appendChild(speaker);
-      }
-
-      const time = document.createElement('span');
-      time.className = 'segment-time';
-      time.textContent = seg.timestamp;
-      header.appendChild(time);
-
-      if (seg.finalized && seg.text.trim()) {
-        const aiBtn = document.createElement('button');
-        aiBtn.className = 'segment-ai-btn';
-        aiBtn.textContent = 'AI 回答';
-        aiBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          selectedSegmentId = seg.id;
-          render();
-          onRequestAI(seg.text);
-        });
-        header.appendChild(aiBtn);
-      }
-
-      const text = document.createElement('span');
-      text.className = 'segment-text';
-      if (seg.text) {
-        text.textContent = seg.text;
-      } else {
-        text.innerHTML = '<span class="interim">识别中...</span>';
-      }
-
-      div.appendChild(header);
-      div.appendChild(text);
-      const toggleSelected = () => {
-        if (isCurrent && !seg.finalized) return;
-        selectedSegmentId = selectedSegmentId === seg.id ? null : seg.id;
+    if (seg.finalized && !row.ai) {
+      row.ai = document.createElement('button');
+      row.ai.className = 'segment-ai-btn';
+      row.ai.textContent = 'AI 回答';
+      row.ai.addEventListener('click', event => {
+        event.stopPropagation();
+        selectedSegmentId = seg.id;
         render();
-      };
-      div.addEventListener('click', toggleSelected);
-      div.addEventListener('keydown', (event) => {
-        if (event.key !== 'Enter' && event.key !== ' ') return;
-        event.preventDefault();
-        toggleSelected();
+        onRequestAI(row.segment.text);
       });
-      transcriptArea.appendChild(div);
+      row.header.appendChild(row.ai);
+    } else if (!seg.finalized && row.ai) {
+      row.header.removeChild(row.ai);
+      row.ai = null;
     }
-    transcriptArea.scrollTop = followLatest ? transcriptArea.scrollHeight : previousScroll;
-    elements.backLatestBtn?.classList.toggle('hidden', followLatest);
+  }
+
+  function isFollowing() { return stickToBottom; }
+
+  function render() {
+    const follow = isFollowing();
+    const previousScroll = follow ? 0 : transcriptArea.scrollTop;
+    const seen = new Set();
+    for (const segment of segments) {
+      if (!visible(segment)) continue;
+      if (empty) { transcriptArea.innerHTML = ''; empty = false; }
+      let row = rows.get(segment.id);
+      if (!row) {
+        row = makeRow(segment.id);
+        rows.set(segment.id, row);
+      }
+      updateRow(row, segment);
+      const at = transcriptArea.children[seen.size];
+      if (at !== row.div) transcriptArea.insertBefore(row.div, at || null);
+      seen.add(segment.id);
+    }
+    for (const [id, row] of rows) {
+      if (seen.has(id)) continue;
+      transcriptArea.removeChild(row.div);
+      rows.delete(id);
+    }
+    if (!seen.size && !empty) {
+      transcriptArea.innerHTML = '<div class="empty-state compact"><div class="empty-title">等待语音输入</div><div class="empty-copy">开启系统声音后，双方的发言会分别显示在这里。</div></div>';
+      empty = true;
+    }
+    if (follow) pinToBottom();
+    else transcriptArea.scrollTop = previousScroll;
+    elements.backLatestBtn?.classList.toggle('hidden', follow);
   }
 
   return {
@@ -396,16 +510,11 @@ export function createSegmentManager({ elements, onRequestAI, onSegmentChange, o
     applyCumulativeUtterances,
     clear,
     replaceText(from, to, caseSensitive = false) {
-      const pattern = replacementPattern(from, caseSensitive);
-      if (!pattern) return 0;
       let count = 0;
       for (const segment of segments) {
-        pattern.lastIndex = 0;
-        if (!pattern.test(segment.text || '')) continue;
-        pattern.lastIndex = 0;
-        const next = segment.text.replace(pattern, to);
-        if (next === segment.text) continue;
-        segment.text = next;
+        const result = replaceAll(segment.text, from, to, caseSensitive);
+        if (!result.count || result.text === segment.text) continue;
+        segment.text = result.text;
         count += 1;
         emitSegmentChange('update', segment);
       }

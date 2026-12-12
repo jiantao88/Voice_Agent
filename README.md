@@ -48,7 +48,7 @@ macOS 上双击 [启动语音助手.command](启动语音助手.command)。原�
 
 ### 本地验证
 
-运行 `npm test`。使用 `node scripts/check-local-piles.mjs` 可通过 Python 3 将固定的本地求解模板与独立穷举对照 4 万组。构建后用 `npm run test:coding-ui` 检查桌面交互，覆盖四种场景、鼠标拖动前后的原生坐标、草稿同步、自动改题和手动切换话题。测试使用隔离存储、模拟模型和静音轨道。
+运行 `npm run lint` 和 `VOICE_BENCH=1 npm test`。使用 `node scripts/check-local-piles.mjs` 可通过 Python 3 将固定的本地求解模板与独立穷举对照 4 万组。构建后用 `npm run test:ui` 和 `npm run test:coding-ui` 检查桌面交互，覆盖四种场景、鼠标拖动前后的原生坐标、草稿同步、自动改题和手动切换话题。测试使用隔离存储、模拟模型和静音轨道。
 
 真实语音测试需要 macOS 的 Tingting 语音和模型额度。运行 `node scripts/speech-benchmark.mjs --live --all` 会发送 14 条固定的合成音频及转写，不录取现场音频。查看[逐项测试结果与计时口径](docs/voice-benchmark.md)。
 
@@ -87,7 +87,6 @@ npm start
 | `EMBEDDING_BASE_URL` | Embedding API 地址；不填则复用 `LLM_BASE_URL` | 否 |
 | `EMBEDDING_API_KEY` | Embedding API 密钥；不填则复用 `LLM_API_KEY` | 否 |
 | `EMBEDDING_MODEL` | Embedding 模型，默认 `text-embedding-3-small` | 否 |
-| `TAVILY_API_KEY` | Tavily Web 搜索 API 密钥（当前面试回答流程不调用 Web 搜索） | 否 |
 | `DOUBAO_API_KEY` | 豆包 ASR API 密钥 | 否（仅云端识别需要） |
 | `DOUBAO_HOTWORDS` | 逗号分隔的豆包直传热词；不填时使用内置前端/RN 技术词 | 否 |
 | `DOUBAO_HOTWORD_ID` | 豆包自学习平台热词表 ID | 否 |
@@ -130,7 +129,6 @@ EMBEDDING_API_KEY=your-compatible-api-key
 - Electron 41 + Electron Forge + Vite
 - sherpa-onnx-node（本地 ASR）
 - OpenAI SDK（LLM，兼容接口）
-- Tavily（仅保留兼容，面试回答流程已关闭 Web 搜索）
 - 本地向量存储（cosine similarity）
 
 ## 构建

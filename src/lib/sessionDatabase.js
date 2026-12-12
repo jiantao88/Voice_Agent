@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
+import { normalizeTurnText } from './sessionSummary.js';
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -30,6 +31,7 @@ CREATE TABLE IF NOT EXISTS session_segments (
   audioEndMs REAL,
   createdAt TEXT,
   updatedAt TEXT,
+  asrEngine TEXT,
   PRIMARY KEY (sessionId, segmentId),
   FOREIGN KEY (sessionId) REFERENCES sessions(id) ON DELETE CASCADE
 );
@@ -42,6 +44,7 @@ CREATE TABLE IF NOT EXISTS session_interactions (
   createdAt TEXT,
   FOREIGN KEY (sessionId) REFERENCES sessions(id) ON DELETE CASCADE
 );
+CREATE INDEX IF NOT EXISTS idx_session_interactions_owner ON session_interactions(sessionId, createdAt);
 CREATE TABLE IF NOT EXISTS session_tracks (
   sessionId TEXT NOT NULL,
   source TEXT NOT NULL,
@@ -74,178 +77,141 @@ export function openSessionDatabase(dbPath) {
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   db.exec(SCHEMA);
-
-  const insertSession = db.prepare(`
-    INSERT INTO sessions (
-      id, sortIndex, title, position, mode, scene, startedAt, endedAt,
-      knowledgeCount, audioStatus, reviewJson, extraJson
-    ) VALUES (
-      @id, @sortIndex, @title, @position, @mode, @scene, @startedAt, @endedAt,
-      @knowledgeCount, @audioStatus, @reviewJson, @extraJson
-    )
-  `);
-  const insertSegment = db.prepare(`
-    INSERT INTO session_segments (
-      sessionId, segmentId, seq, source, speaker, text, timestamp, finalized,
-      audioStartMs, audioEndMs, createdAt, updatedAt
-    ) VALUES (
-      @sessionId, @segmentId, @seq, @source, @speaker, @text, @timestamp, @finalized,
-      @audioStartMs, @audioEndMs, @createdAt, @updatedAt
-    )
-  `);
-  const insertInteraction = db.prepare(`
-    INSERT INTO session_interactions (id, sessionId, question, answer, citationsJson, createdAt)
-    VALUES (@id, @sessionId, @question, @answer, @citationsJson, @createdAt)
-  `);
-  const insertTrack = db.prepare(`
-    INSERT INTO session_tracks (sessionId, source, filePath, wavPath, sampleRate, bytes, durationMs)
-    VALUES (@sessionId, @source, @filePath, @wavPath, @sampleRate, @bytes, @durationMs)
-  `);
-
-  function saveState(state) {
-    const write = db.transaction(() => {
-      db.exec('DELETE FROM sessions');
-      db.prepare('INSERT INTO session_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
-        .run('activeSessionId', state.activeSessionId || '');
-      state.sessions.forEach((session, sortIndex) => {
-        const {
-          segments = [],
-          aiInteractions = [],
-          tracks = {},
-          review = null,
-          id,
-          title,
-          position,
-          mode,
-          scene,
-          startedAt,
-          endedAt,
-          knowledgeCount,
-          audioStatus,
-          ...extra
-        } = session;
-        insertSession.run({
-          id,
-          sortIndex,
-          title: title || '',
-          position: position || '',
-          mode: mode || '',
-          scene: scene || '',
-          startedAt: startedAt || '',
-          endedAt: endedAt || '',
-          knowledgeCount: knowledgeCount || 0,
-          audioStatus: audioStatus || '',
-          reviewJson: JSON.stringify(review),
-          extraJson: JSON.stringify(extra),
-        });
-        segments.forEach((segment, seq) => insertSegment.run({
-          sessionId: id,
-          segmentId: String(segment.id),
-          seq,
-          source: segment.source || '',
-          speaker: segment.speaker || '',
-          text: segment.text || '',
-          timestamp: segment.timestamp || '',
-          finalized: segment.finalized ? 1 : 0,
-          audioStartMs: Number.isFinite(segment.audioStartMs) ? segment.audioStartMs : null,
-          audioEndMs: Number.isFinite(segment.audioEndMs) ? segment.audioEndMs : null,
-          createdAt: segment.createdAt || '',
-          updatedAt: segment.updatedAt || '',
-        }));
-        for (const interaction of aiInteractions) {
-          insertInteraction.run({
-            id: interaction.id,
-            sessionId: id,
-            question: interaction.question || '',
-            answer: interaction.answer || '',
-            citationsJson: JSON.stringify(interaction.citations || []),
-            createdAt: interaction.createdAt || '',
-          });
-        }
-        for (const [source, track] of Object.entries(tracks || {})) {
-          if (!track) continue;
-          insertTrack.run({
-            sessionId: id,
-            source,
-            filePath: track.filePath || '',
-            wavPath: track.wavPath || '',
-            sampleRate: track.sampleRate || 16000,
-            bytes: track.bytes || 0,
-            durationMs: track.durationMs || 0,
-          });
-        }
-      });
-    });
-    write();
+  if (!db.pragma('table_info(session_segments)').some(column => column.name === 'asrEngine')) {
+    db.exec('ALTER TABLE session_segments ADD COLUMN asrEngine TEXT');
   }
 
-  function loadState() {
-    const active = db.prepare('SELECT value FROM session_meta WHERE key = ?').get('activeSessionId');
-    const rows = db.prepare('SELECT * FROM sessions ORDER BY sortIndex ASC').all();
-    const sessions = rows.map(row => {
-      const extra = parseJson(row.extraJson, {});
-      const segments = db.prepare('SELECT * FROM session_segments WHERE sessionId = ? ORDER BY seq ASC').all(row.id)
-        .map(segment => ({
-          id: segment.segmentId,
-          source: segment.source,
-          speaker: segment.speaker,
-          text: segment.text,
-          timestamp: segment.timestamp,
-          finalized: Boolean(segment.finalized),
-          ...(segment.audioStartMs == null ? {} : { audioStartMs: segment.audioStartMs }),
-          ...(segment.audioEndMs == null ? {} : { audioEndMs: segment.audioEndMs }),
-          ...(segment.createdAt ? { createdAt: segment.createdAt } : {}),
-          ...(segment.updatedAt ? { updatedAt: segment.updatedAt } : {}),
-        }));
-      const aiInteractions = db.prepare('SELECT * FROM session_interactions WHERE sessionId = ? ORDER BY createdAt ASC').all(row.id)
-        .map(item => ({
-          id: item.id,
-          question: item.question,
-          answer: item.answer,
-          citations: parseJson(item.citationsJson, []),
-          createdAt: item.createdAt,
-        }));
-      const tracks = {};
-      for (const track of db.prepare('SELECT * FROM session_tracks WHERE sessionId = ?').all(row.id)) {
-        tracks[track.source] = {
-          filePath: track.filePath,
-          wavPath: track.wavPath,
-          sampleRate: track.sampleRate,
-          bytes: track.bytes,
-          durationMs: track.durationMs,
-        };
+  const putSession = db.prepare(`
+    INSERT INTO sessions (id, sortIndex, title, position, mode, scene, startedAt, endedAt, knowledgeCount, audioStatus, reviewJson, extraJson)
+    VALUES (@id, COALESCE((SELECT sortIndex FROM sessions WHERE id=@id), @sortIndex),
+      @title, @position, @mode, @scene, @startedAt, @endedAt, @knowledgeCount, @audioStatus, @reviewJson, @extraJson)
+    ON CONFLICT(id) DO UPDATE SET title=excluded.title, position=excluded.position, mode=excluded.mode,
+      scene=excluded.scene, startedAt=excluded.startedAt, endedAt=excluded.endedAt, knowledgeCount=excluded.knowledgeCount,
+      audioStatus=excluded.audioStatus, reviewJson=excluded.reviewJson, extraJson=excluded.extraJson
+  `);
+  const firstIndex = db.prepare('SELECT COALESCE(MIN(sortIndex), 0) - 1 FROM sessions').pluck();
+  const setActive = db.prepare("INSERT OR REPLACE INTO session_meta (key, value) VALUES ('activeSessionId', ?)");
+  const putSegment = db.prepare(`
+    INSERT OR REPLACE INTO session_segments (sessionId, segmentId, seq, source, speaker, text, timestamp,
+      finalized, audioStartMs, audioEndMs, createdAt, updatedAt, asrEngine)
+    VALUES (@sessionId, @id, @seq, @source, @speaker, @text, @timestamp, @finalized, @audioStartMs, @audioEndMs, @createdAt, @updatedAt, @asrEngine)
+  `);
+  const putInteraction = db.prepare(`
+    INSERT OR REPLACE INTO session_interactions (id, sessionId, question, answer, citationsJson, createdAt)
+    VALUES (@id, @sessionId, @question, @answer, @citationsJson, @createdAt)`);
+  const putTrack = db.prepare(`
+    INSERT OR REPLACE INTO session_tracks (sessionId, source, filePath, wavPath, sampleRate, bytes, durationMs)
+    VALUES (@sessionId, @source, @filePath, @wavPath, @sampleRate, @bytes, @durationMs)`);
+  const removeSegment = db.prepare('DELETE FROM session_segments WHERE sessionId=? AND segmentId=?');
+  const closeSequenceGap = db.prepare('UPDATE session_segments SET seq=seq-1 WHERE sessionId=? AND seq>?');
+  const removeSession = db.prepare('DELETE FROM sessions WHERE id=?');
+
+  function writeSegment(sessionId, segment, seq) {
+    putSegment.run({
+      source: 'default', speaker: '', text: '', timestamp: '', createdAt: '', updatedAt: '', asrEngine: null,
+      ...segment, id: String(segment.id), sessionId, seq, finalized: Number(Boolean(segment.finalized)),
+      audioStartMs: Number.isFinite(segment.audioStartMs) ? segment.audioStartMs : null,
+      audioEndMs: Number.isFinite(segment.audioEndMs) ? segment.audioEndMs : null,
+    });
+  }
+
+  function writeSession(session, sortIndex, change) {
+    const { id, title = '', position = '', mode = '', scene = '', startedAt = '', endedAt = '',
+      knowledgeCount = 0, audioStatus = '', review, segments = [], aiInteractions = [], tracks = {}, ...extra } = session;
+    putSession.run({ id, sortIndex, title, position, mode, scene, startedAt, endedAt, knowledgeCount,
+      audioStatus, reviewJson: JSON.stringify(review ?? null), extraJson: JSON.stringify(extra) });
+    if (change?.segment) return writeSegment(id, change.segment, change.seq);
+    if (change?.removed !== undefined) {
+      removeSegment.run(id, change.removed);
+      closeSequenceGap.run(id, change.seq);
+      return;
+    }
+    if (!change) {
+      for (const table of ['session_segments', 'session_interactions', 'session_tracks']) {
+        db.prepare('DELETE FROM ' + table + ' WHERE sessionId=?').run(id);
       }
-      return {
-        ...extra,
-        id: row.id,
-        title: row.title,
-        position: row.position,
-        mode: row.mode,
-        scene: row.scene,
-        startedAt: row.startedAt,
-        endedAt: row.endedAt,
-        knowledgeCount: row.knowledgeCount,
-        audioStatus: row.audioStatus,
-        review: parseJson(row.reviewJson, null),
-        segments,
-        aiInteractions,
-        tracks,
-      };
-    });
-    return { activeSessionId: active?.value || null, sessions };
+      segments.forEach((segment, seq) => writeSegment(id, segment, seq));
+    }
+    for (const item of change ? (change.interaction ? [change.interaction] : []) : aiInteractions) {
+      putInteraction.run({ question: '', answer: '', createdAt: '', ...item, sessionId: id, citationsJson: JSON.stringify(item.citations || []) });
+    }
+    for (const [source, track] of Object.entries(change ? change.tracks || {} : tracks)) {
+      if (track) putTrack.run({ filePath: '', wavPath: '', sampleRate: 16000, bytes: 0, durationMs: 0, ...track, source, sessionId: id });
+    }
   }
 
-  return { loadState, saveState, close: () => db.close() };
+  const saveSession = db.transaction((session, activeId, change) => {
+    writeSession(session, change?.created ? firstIndex.get() : 0, change);
+    setActive.run(activeId || '');
+  });
+  const deleteSession = db.transaction((id, activeId) => {
+    removeSession.run(id);
+    setActive.run(activeId || '');
+  });
+  const saveState = db.transaction(state => {
+    db.exec('DELETE FROM sessions');
+    state.sessions.forEach((session, index) => writeSession(session, index));
+    setActive.run(state.activeSessionId || '');
+  });
+
+  const getRow = db.prepare(`SELECT id, title, position, mode, scene, startedAt, endedAt, knowledgeCount,
+    audioStatus, reviewJson, extraJson FROM sessions WHERE id=?`);
+  const getSegments = db.prepare(`SELECT segmentId AS id, source, speaker, text, timestamp, finalized,
+    audioStartMs, audioEndMs, createdAt, updatedAt, asrEngine FROM session_segments WHERE sessionId=? ORDER BY seq`);
+  const getInteractions = db.prepare(`SELECT id, question, answer, citationsJson, createdAt
+    FROM session_interactions WHERE sessionId=? ORDER BY createdAt`);
+  const getTracks = db.prepare(`SELECT source, filePath, wavPath, sampleRate, bytes, durationMs
+    FROM session_tracks WHERE sessionId=?`);
+
+  function loadSession(id) {
+    const row = getRow.get(id);
+    if (!row) return null;
+    const { reviewJson, extraJson, ...metadata } = row;
+    const segments = getSegments.all(id);
+    for (const segment of segments) {
+      segment.finalized = Boolean(segment.finalized);
+      for (const key of ['audioStartMs', 'audioEndMs']) if (segment[key] == null) delete segment[key];
+      for (const key of ['createdAt', 'updatedAt', 'asrEngine']) if (!segment[key]) delete segment[key];
+    }
+    return {
+      ...parseJson(extraJson, {}), ...metadata, review: parseJson(reviewJson, null), segments,
+      aiInteractions: getInteractions.all(id).map(({ citationsJson, ...item }) => ({ ...item, citations: parseJson(citationsJson, []) })),
+      tracks: Object.fromEntries(getTracks.all(id).map(({ source, ...track }) => [source, track])),
+    };
+  }
+
+  db.function('usable_turn', { deterministic: true }, text => Number(normalizeTurnText(text).length >= 2));
+  const history = db.prepare(`
+    SELECT id, title, position, mode, startedAt, endedAt, knowledgeCount, reviewJson,
+      (SELECT count(*) FROM session_segments WHERE sessionId=s.id) AS segmentCount,
+      (EXISTS (SELECT 1 FROM session_tracks WHERE sessionId=s.id AND bytes>0)
+        OR EXISTS (SELECT 1 FROM session_segments WHERE sessionId=s.id AND usable_turn(text))) AS hasContent
+    FROM sessions s WHERE endedAt <> '' AND reviewJson IS NOT NULL AND reviewJson <> 'null'
+    ORDER BY sortIndex
+  `);
+  const listHistory = () => history.all().map(({ reviewJson, ...row }) => ({ ...row, review: parseJson(reviewJson, null) }));
+  const unfinished = db.prepare("SELECT id FROM sessions WHERE coalesce(endedAt, '')='' ORDER BY sortIndex").pluck();
+  const interrupted = db.prepare("SELECT id FROM sessions WHERE audioStatus='interrupted' ORDER BY sortIndex").pluck();
+  const finishRecovery = db.transaction(sessions => {
+    for (const session of sessions) writeSession(session, 0, { tracks: session.tracks });
+    setActive.run('');
+  });
+
+  return {
+    loadSession, listHistory, saveState, saveSession, deleteSession, finishRecovery,
+    unfinishedIds: () => unfinished.all(), interruptedIds: () => interrupted.all(),
+    activeId: () => db.prepare("SELECT value FROM session_meta WHERE key='activeSessionId'").pluck().get() || null,
+    hasSessions: () => Boolean(db.prepare('SELECT 1 FROM sessions LIMIT 1').get()),
+    close: () => db.close(),
+  };
 }
 
 export function migrateJsonStore(database, jsonPath) {
   if (!fs.existsSync(jsonPath)) return false;
-  if (database.loadState().sessions.length > 0) return false;
+  if (database.hasSessions()) return false;
   const data = JSON.parse(fs.readFileSync(jsonPath, 'utf8'));
-  database.saveState({
-    activeSessionId: data.activeSessionId || null,
-    sessions: Array.isArray(data.sessions) ? data.sessions : [],
-  });
+  if (!Array.isArray(data.sessions)) throw new Error('历史会话格式无效，无法迁移');
+  database.saveState(data);
   fs.renameSync(jsonPath, `${jsonPath}.bak`);
   return true;
 }

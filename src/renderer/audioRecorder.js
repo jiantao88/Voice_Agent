@@ -3,7 +3,8 @@ import {
   createSpeechSegmenter,
   findPhysicalMicrophone,
   isVirtualInputLabel,
-  resampleForASR,
+  createAudioQueue,
+  createPcmFramer,
   resolveTrackSampleRate,
   shouldRebuildSystemAudioContext,
 } from './audioProcessing.js';
@@ -37,18 +38,14 @@ async function preferPhysicalMicrophone(stream, audioConstraints) {
 export function createAudioRecorder({ elements, segmentManager, electronAPI, getActivePosition, getCurrentMode, getKeepAudio, onReviewComplete, onSystemLevel }) {
   const { recordBtn, recordLabel, statusText, langSelect, asrEngineSelect, audioDeviceSelect, systemAudioToggle } = elements;
 
-  let sessionId = null;
   let isRecording = false;
   let isPaused = false;
   let mediaStream = null;
   let systemAudioStream = null;
   let micAudioContext = null;
   let sysAudioContext = null;
-  let sysSourceNode = null;
-  let sysProcessor = null;
-  let sysSilentGain = null;
   let systemAudioTrack = null;
-  let processors = [];
+  const captures = new Map();
   let dualStream = false;
   systemAudioToggle.checked = localStorage.getItem('capture-system-audio') !== 'false';
   let captureSystemAudio = systemAudioToggle.checked;
@@ -61,35 +58,22 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
   const echoFilter = createPlaybackEchoFilter();
   const pendingMic = new Map();
   const recognitionErrors = new Map();
-  let reviewSessionActive = false;
+  let sessionId = null;
   let isStarting = false;
   let isStopping = false;
   let rebuildingSystemGraph = false;
-  let micCaptureNode = null;
   let recoveringMic = false;
   let deviceListener = null;
   const segmenters = new Map();
+  const startupQueue = createAudioQueue(ASR_SAMPLE_RATE * 3);
+  let captureActive = false;
 
-  const silenceState = {};
+  function acceptingAudio() {
+    return captureActive && (isRecording || isStarting) && !isPaused && !isStopping;
+  }
+
   const audioLevels = {};
   let statusLevelTimer = null;
-
-  function resetSilence(sourceId) {
-    silenceState[sourceId] = { lastSpeechTime: 0, silenceTimer: null, hasSpokenInSegment: false };
-  }
-
-  function clearAllSilence() {
-    for (const key of Object.keys(silenceState)) {
-      if (silenceState[key].silenceTimer) clearTimeout(silenceState[key].silenceTimer);
-      delete silenceState[key];
-    }
-    for (const segmenter of segmenters.values()) segmenter.reset();
-  }
-
-  function segmenterFor(sourceId) {
-    if (!segmenters.has(sourceId)) segmenters.set(sourceId, createSpeechSegmenter());
-    return segmenters.get(sourceId);
-  }
 
   function systemAvailable() {
     return dualStream && !systemIssue && (nativeCapture || systemAudioTrack?.readyState === 'live');
@@ -125,19 +109,20 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
     for (const key of Object.keys(audioLevels)) delete audioLevels[key];
   }
 
-  function samplesToPcm(samples) {
-    return Int16Array.from(samples, sample => {
-      const value = Math.max(-1, Math.min(1, sample));
-      return value < 0 ? value * 32768 : value * 32767;
-    });
-  }
-
-  function publishSamples(sourceId, floatSamples, sampleRate) {
-    if (!isRecording || isPaused || isStopping) return;
-    handlePcm(sourceId, samplesToPcm(resampleForASR(floatSamples, sampleRate, ASR_SAMPLE_RATE)));
+  function detachCapture(sourceId) {
+    const capture = captures.get(sourceId);
+    if (!capture) return;
+    captures.delete(sourceId);
+    capture.frames.flush();
+    capture.close();
   }
 
   async function attachCapture(context, sourceNode, sourceId, { highpass = false } = {}) {
+    const owner = sessionId;
+    const frames = createPcmFramer(context.sampleRate, pcm => handlePcm(sourceId, pcm));
+    function receive(samples) {
+      if (acceptingAudio() && captures.get(sourceId)?.frames === frames) frames.push(samples);
+    }
     let node = sourceNode;
     if (highpass) {
       const filter = context.createBiquadFilter();
@@ -155,38 +140,42 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
     }
     const silent = context.createGain();
     silent.gain.value = 0;
+    let processor;
     try {
       if (!workletContexts.has(context)) {
         await context.audioWorklet.addModule(workletUrl);
         workletContexts.add(context);
       }
-      const worklet = new AudioWorkletNode(context, 'pcm-capture');
-      worklet.port.onmessage = event => publishSamples(sourceId, event.data, context.sampleRate);
-      node.connect(worklet);
-      worklet.connect(silent);
-      silent.connect(context.destination);
-      processors.push(worklet);
-      return worklet;
+      processor = new AudioWorkletNode(context, 'pcm-capture');
+      processor.port.onmessage = event => receive(event.data);
     } catch (error) {
+      if (context.state === 'closed' || owner !== sessionId || isStopping) return;
       console.warn('[audio] AudioWorklet 不可用，改用 ScriptProcessor:', error.message);
-      const processor = context.createScriptProcessor(4096, 1, 1);
-      processor.onaudioprocess = event => publishSamples(sourceId, event.inputBuffer.getChannelData(0), context.sampleRate);
-      node.connect(processor);
-      processor.connect(silent);
-      silent.connect(context.destination);
-      processors.push(processor);
-      return processor;
+      processor = context.createScriptProcessor(4096, 1, 1);
+      processor.onaudioprocess = event => receive(event.inputBuffer.getChannelData(0));
     }
+    function close() {
+      try { processor.port?.close(); } catch {}
+      processor.onaudioprocess = null;
+      for (const node of [sourceNode, processor, silent]) {
+        try { node.disconnect(); } catch {}
+      }
+    }
+    if (context.state === 'closed' || owner !== sessionId || isStopping) { close(); return; }
+    detachCapture(sourceId);
+    captures.set(sourceId, { frames, close });
+    node.connect(processor);
+    processor.connect(silent);
+    silent.connect(context.destination);
   }
 
   function handlePcm(sourceId, pcm) {
-    if (!isRecording || isPaused || isStopping) return;
     if (sourceId === 'system' && systemIssue) return;
     if (sourceId === 'system') {
       lastSystemFrame = performance.now();
       echoFilter.pushSystem(pcm);
     }
-    if (sourceId === 'mic' && dualStream) {
+    if (sourceId === 'mic' && dualStream && !systemIssue) {
       // Give the independent playback callback time to deliver the matching reference.
       const timer = setTimeout(() => {
         pendingMic.delete(timer);
@@ -199,23 +188,23 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
   }
 
   function forwardPcm(sourceId, pcm) {
-    const speech = segmenterFor(sourceId).push(pcm);
+    const segmenter = segmenters.get(sourceId);
+    if (!segmenter) {
+      if (captureActive && !isStopping) startupQueue.push(sourceId, pcm);
+      return;
+    }
+    const speech = segmenter.push(pcm);
     audioLevels[sourceId] = speech.rms;
     if (sourceId === 'system') onSystemLevel?.(speech.rms);
     if (sourceId === 'system' && speech.rms > 0.001) lastSystemSignal = performance.now();
-    const state = silenceState[sourceId];
-    if (!state) return;
+    if (speech.speechEnded && asrEngineSelect.value !== 'local') segmentManager.finalizeCurrentSegment(sourceId);
 
-    if (speech.voiced) {
-      state.lastSpeechTime = Date.now();
-      state.hasSpokenInSegment = true;
-      if (state.silenceTimer) { clearTimeout(state.silenceTimer); state.silenceTimer = null; }
-    } else if (speech.speechEnded && asrEngineSelect.value !== 'local') {
-      segmentManager.finalizeCurrentSegment(sourceId);
-      state.hasSpokenInSegment = false;
-    }
-
-    electronAPI.sendChunk(pcm, false, sourceId);
+    const owner = sessionId;
+    electronAPI.sendChunk(pcm, false, sourceId, owner).then(result => {
+      if (owner === sessionId && result?.error) recognitionErrors.set(sourceId, '音频写入失败：' + result.error);
+    }).catch(error => {
+      if (owner === sessionId) recognitionErrors.set(sourceId, error.message);
+    });
   }
 
   function drainPendingMic(flush) {
@@ -238,24 +227,8 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
     return new AudioContext();
   }
 
-  function detachSystemGraphNodes() {
-    if (sysProcessor) {
-      try { sysProcessor.disconnect(); } catch {}
-      processors = processors.filter(p => p !== sysProcessor);
-      sysProcessor = null;
-    }
-    if (sysSourceNode) {
-      try { sysSourceNode.disconnect(); } catch {}
-      sysSourceNode = null;
-    }
-    if (sysSilentGain) {
-      try { sysSilentGain.disconnect(); } catch {}
-      sysSilentGain = null;
-    }
-  }
-
   async function closeSystemAudioContext() {
-    detachSystemGraphNodes();
+    detachCapture('system');
     if (sysAudioContext) {
       if (sysAudioContext.state !== 'closed') {
         await sysAudioContext.close().catch(() => null);
@@ -269,12 +242,9 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
       throw new Error('系统音频上下文未就绪');
     }
 
-    detachSystemGraphNodes();
-
-    sysSourceNode = sysAudioContext.createMediaStreamSource(systemAudioStream);
-    processors = processors.filter(processor => processor !== sysProcessor);
-    sysProcessor = await attachCapture(sysAudioContext, sysSourceNode, 'system', { highpass: true });
-    return sysSourceNode;
+    const source = sysAudioContext.createMediaStreamSource(systemAudioStream);
+    await attachCapture(sysAudioContext, source, 'system', { highpass: true });
+    return source;
   }
 
   function setupSystemAudioTrackListeners(track) {
@@ -354,7 +324,6 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
       });
       if (session?.success === false) throw new Error(session.error);
       sessionId = session.session.id;
-      reviewSessionActive = true;
       await startStreaming();
 
       isRecording = true;
@@ -363,18 +332,18 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
       recordBtn.classList.add('recording');
       recordLabel.textContent = '结束会话';
     } catch (err) {
+      if (deviceListener) navigator.mediaDevices?.removeEventListener?.('devicechange', deviceListener);
+      deviceListener = null;
       await stopStreaming().catch(() => null);
-      clearAllSilence();
       mediaStream?.getTracks().forEach(track => track.stop());
       systemAudioStream?.getTracks().forEach(track => track.stop());
       mediaStream = null; systemAudioStream = null;
       statusText.textContent = `会话启动失败：${err.message}`;
       if (elements.systemChannelState) elements.systemChannelState.textContent = systemIssue ? '未连接' : '系统声音';
       systemAudioToggle.disabled = asrEngineSelect.disabled = false;
-      if (reviewSessionActive) {
-        await electronAPI.endInterviewSession({ addToKnowledgeBase: false }).catch(() => null);
+      if (sessionId) {
+        await electronAPI.endInterviewSession({ sessionId, addToKnowledgeBase: false }).catch(() => null);
       }
-      reviewSessionActive = false;
       sessionId = null;
     } finally {
       isStarting = false;
@@ -389,7 +358,6 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
     let reviewStatusText = '';
     try {
       await stopStreaming();
-      clearAllSilence();
 
       if (mediaStream) { mediaStream.getTracks().forEach(t => t.stop()); mediaStream = null; }
       if (systemAudioStream) {
@@ -399,10 +367,10 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
       }
 
       segmentManager.finalizeIfEmpty();
-      if (reviewSessionActive) {
+      if (sessionId) {
         statusText.textContent = '正在保存会话…';
-        const result = await electronAPI.endInterviewSession({ addToKnowledgeBase: true });
-        reviewSessionActive = false;
+        const result = await electronAPI.endInterviewSession({ sessionId, addToKnowledgeBase: true });
+        sessionId = null;
         if (result.success && result.discarded) {
           reviewStatusText = result.message || '没有可保存的转写';
           onReviewComplete?.(result);
@@ -416,11 +384,9 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
     } catch (err) {
       reviewStatusText = `会话已停止，保存复盘失败：${err.message}`;
     } finally {
-      clearAllSilence();
       mediaStream?.getTracks().forEach(track => track.stop());
       systemAudioStream?.getTracks().forEach(track => track.stop());
       mediaStream = null; systemAudioStream = null;
-      reviewSessionActive = false;
       sessionId = null;
       isStopping = false;
       recordBtn.disabled = false;
@@ -429,7 +395,6 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
     isRecording = false;
     if (deviceListener) navigator.mediaDevices?.removeEventListener?.('devicechange', deviceListener);
     deviceListener = null;
-    segmenters.clear();
     dualStream = false;
     recordBtn.classList.remove('recording');
     recordLabel.textContent = '开始会话';
@@ -447,7 +412,7 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
   async function startNativeCapture() {
     if (!electronAPI.onMacSystemAudio) return false;
     unsubscribeNative = electronAPI.onMacSystemAudio(
-      frame => handlePcm('system', frame),
+      frame => { if (acceptingAudio()) handlePcm('system', frame); },
       message => loseSystemCapture(message)
     );
     try {
@@ -466,6 +431,8 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
 
   async function startStreaming() {
     const baseSettings = { scene: elements.sceneSelect?.value || 'interview', coding: elements.sceneSelect?.value === 'coding', lang: langSelect.value, asrEngine: asrEngineSelect.value };
+    startupQueue.clear();
+    captureActive = true;
 
     let sysSource = null;
 
@@ -516,8 +483,9 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
       const result = await electronAPI.startStream({ ...baseSettings, sessionId, sourceId, enableSpeakerInfo: sourceId === 'default' });
       if (!result?.success) throw new Error(result?.error || '识别引擎未启动');
       activeSources.add(sourceId);
-      resetSilence(sourceId);
+      segmenters.set(sourceId, createSpeechSegmenter());
       segmentManager.beginSource(sourceId);
+      for (const pcm of startupQueue.drain(sourceId)) forwardPcm(sourceId, pcm);
     }
     await openSource(micId);
     if (nativeCapture || sysSource) {
@@ -534,7 +502,7 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
 
     micAudioContext = new AudioContext({ sampleRate: ASR_SAMPLE_RATE });
     if (micAudioContext.state === 'suspended') await micAudioContext.resume();
-    micCaptureNode = await attachCapture(micAudioContext, micAudioContext.createMediaStreamSource(mediaStream), micId);
+    await attachCapture(micAudioContext, micAudioContext.createMediaStreamSource(mediaStream), micId);
     watchMicrophone(mediaStream);
   }
 
@@ -563,19 +531,20 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
     const track = mediaStream?.getAudioTracks?.()[0];
     if (track?.readyState === 'live') return;
     recoveringMic = true;
+    const owner = sessionId;
     try {
       const constraints = microphoneConstraints();
       let stream = await navigator.mediaDevices.getUserMedia(constraints);
       stream = await preferPhysicalMicrophone(stream, constraints.audio);
+      if (owner !== sessionId || !isRecording || isStopping) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
       mediaStream?.getTracks().forEach(item => item.stop());
       mediaStream = stream;
       watchMicrophone(stream);
-      if (micCaptureNode) {
-        try { micCaptureNode.disconnect(); } catch {}
-        processors = processors.filter(processor => processor !== micCaptureNode);
-      }
       if (micAudioContext && micAudioContext.state !== 'closed') {
-        micCaptureNode = await attachCapture(
+        await attachCapture(
           micAudioContext,
           micAudioContext.createMediaStreamSource(mediaStream),
           captureSystemAudio ? 'mic' : 'default',
@@ -583,28 +552,25 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
       }
       statusText.textContent = '麦克风已重新连接';
     } catch (error) {
-      statusText.textContent = `麦克风已断开：${error.message}`;
+      if (owner === sessionId && isRecording && !isStopping) statusText.textContent = `麦克风已断开：${error.message}`;
     } finally {
       recoveringMic = false;
     }
   }
 
   async function stopStreaming() {
-    drainPendingMic(isRecording && !systemIssue);
-    stopStatusLevelMonitor();
+    captureActive = false;
+    startupQueue.clear();
     unsubscribeNative?.();
     unsubscribeNative = null;
+    for (const source of captures.keys()) detachCapture(source);
+    drainPendingMic(isRecording);
+    segmenters.clear();
+    stopStatusLevelMonitor();
     if (nativeCapture) {
       nativeCapture = false;
       await electronAPI.stopMacSystemAudio();
     }
-    for (const p of processors) {
-      try { p.disconnect(); } catch {}
-    }
-    processors = [];
-    sysProcessor = null;
-    sysSourceNode = null;
-    sysSilentGain = null;
     if (micAudioContext) { micAudioContext.close(); micAudioContext = null; }
     await closeSystemAudioContext();
 
@@ -619,11 +585,13 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
 
   async function togglePause() {
     if (!isRecording || isStarting || isStopping) return;
+    if (!isPaused) {
+      for (const capture of captures.values()) capture.frames.flush();
+      drainPendingMic(true);
+    }
     isPaused = !isPaused;
-    drainPendingMic(false);
     for (const stream of [mediaStream, systemAudioStream]) stream?.getAudioTracks().forEach(track => { track.enabled = !isPaused; });
-    clearAllSilence();
-    for (const source of activeSources) resetSilence(source);
+    for (const segmenter of segmenters.values()) segmenter.reset();
     statusText.textContent = isPaused ? '已暂停采集，已有回答仍可查看。' : '正在聆听';
   }
 
@@ -635,9 +603,9 @@ export function createAudioRecorder({ elements, segmentManager, electronAPI, get
       recognitionErrors.set(sourceId, `${label}识别失败：${message}`);
       updateSourceStatus();
     },
+    get sessionId() { return sessionId; },
     get isPaused() { return isPaused; },
     get hasSystemAudio() { return systemAvailable(); },
-    get sessionId() { return sessionId; },
     get isRecording() { return isRecording; },
     get captureSystemAudio() { return captureSystemAudio; },
   };

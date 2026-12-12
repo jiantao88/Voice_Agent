@@ -1,6 +1,4 @@
-function escapeHTML(value) {
-  return String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
-}
+import { escapeHTML } from './markup.js';
 
 export function createKnowledgeBase({ elements, electronAPI, refreshPDFList }) {
   const { kbFullpage, kbBackBtn, kbGroupList, kbAddGroupBtn, kbFileList, kbSearchInput,

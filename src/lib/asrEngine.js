@@ -204,6 +204,7 @@ function startDoubao(lang, onResult, onError, options = {}) {
   return new Promise((resolve, reject) => {
     const connectId = crypto.randomUUID();
     const ws = new WebSocket(DOUBAO_CONFIG.wsUrl, {
+      handshakeTimeout: 15000,
       headers: {
         'X-Api-Key': apiKey,
         'X-Api-Resource-Id': DOUBAO_CONFIG.resourceId,
@@ -219,7 +220,9 @@ function startDoubao(lang, onResult, onError, options = {}) {
     });
 
     ws.on('message', (data) => {
-      const parsed = parseServerResponse(data);
+      let parsed;
+      try { parsed = parseServerResponse(data); }
+      catch { onError?.('语音服务返回了无效的数据'); ws.close(); return; }
       if (!parsed) return;
 
       if (parsed.type === 'error') {
@@ -230,18 +233,7 @@ function startDoubao(lang, onResult, onError, options = {}) {
       if (parsed.type === 'result') {
         const result = parsed.payload?.result;
         if (result) {
-          const rawUtterances = result.utterances || [];
-          if (rawUtterances.length > 0) {
-            const sample = rawUtterances[0];
-            console.log(`[DOUBAO] utterance[0] keys: ${Object.keys(sample).join(',')}, definite: ${sample.definite}, additions: ${JSON.stringify(sample.additions || 'none')}`);
-          }
           const asrResult = buildDoubaoASRResult(result, parsed.isLast);
-          const speakers = asrResult.utterances
-            .filter(u => u.speaker)
-            .map(u => `"${u.text.slice(0, 10)}"→spk${u.speaker}`);
-          if (speakers.length > 0) {
-            console.log(`[DOUBAO-SSD] speakers: ${speakers.join(', ')}`);
-          }
           onResult?.(normalizeASRResult(asrResult, { replacements: options.replacements }));
         }
         if (parsed.isLast) ws.close();
@@ -336,8 +328,7 @@ export async function transcribePcmDoubao(pcm, {
   signal,
   onProgress,
 } = {}) {
-  const sourceId = 'retranscribe';
-  if (instances.has(sourceId)) throw new Error('正在重转写');
+  const sourceId = 'retranscribe-' + crypto.randomUUID();
   let latest = '';
   let failed = '';
   await startASR({

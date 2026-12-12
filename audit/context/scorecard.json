@@ -1,0 +1,168 @@
+[
+  {
+    "trial": "trial-1",
+    "condition": "A",
+    "automatic": 6,
+    "judge": 2,
+    "total": 8,
+    "opened": [
+      "src/lib/chunkSplitter.js"
+    ],
+    "injectedBytes": 6785,
+    "turns": 2,
+    "firstPromptTokens": 1957,
+    "cumulativePromptTokens": 4489,
+    "failed": [
+      "仅空白可尾随闭合围栏",
+      "无效的开栏"
+    ]
+  },
+  {
+    "trial": "trial-2",
+    "condition": "B",
+    "automatic": 6,
+    "judge": 2,
+    "total": 8,
+    "opened": [
+      "src/lib/chunkSplitter.js"
+    ],
+    "injectedBytes": 697,
+    "turns": 9,
+    "firstPromptTokens": 340,
+    "cumulativePromptTokens": 36531,
+    "failed": [
+      "仅空白可尾随闭合围栏",
+      "无效的开栏"
+    ]
+  },
+  {
+    "trial": "trial-3",
+    "condition": "C",
+    "automatic": 6,
+    "judge": 2,
+    "total": 8,
+    "opened": [
+      "src/lib/chunkSplitter.js",
+      "test/knowledgePersistence.test.js"
+    ],
+    "injectedBytes": 0,
+    "turns": 5,
+    "firstPromptTokens": 158,
+    "cumulativePromptTokens": 8499,
+    "failed": [
+      "仅空白可尾随闭合围栏",
+      "无效的开栏"
+    ]
+  },
+  {
+    "trial": "trial-4",
+    "condition": "B",
+    "automatic": 6,
+    "judge": 2,
+    "total": 8,
+    "opened": [
+      "src/lib/chunkSplitter.js"
+    ],
+    "injectedBytes": 697,
+    "turns": 7,
+    "firstPromptTokens": 340,
+    "cumulativePromptTokens": 15290,
+    "failed": [
+      "仅空白可尾随闭合围栏",
+      "无效的开栏"
+    ]
+  },
+  {
+    "trial": "trial-5",
+    "condition": "C",
+    "automatic": 6,
+    "judge": 2,
+    "total": 8,
+    "opened": [
+      "src/lib/chunkSplitter.js",
+      "test/knowledgePersistence.test.js"
+    ],
+    "injectedBytes": 0,
+    "turns": 5,
+    "firstPromptTokens": 158,
+    "cumulativePromptTokens": 8499,
+    "failed": [
+      "仅空白可尾随闭合围栏",
+      "无效的开栏"
+    ]
+  },
+  {
+    "trial": "trial-6",
+    "condition": "A",
+    "automatic": 6,
+    "judge": 2,
+    "total": 8,
+    "opened": [
+      "src/lib/chunkSplitter.js"
+    ],
+    "injectedBytes": 6785,
+    "turns": 3,
+    "firstPromptTokens": 1957,
+    "cumulativePromptTokens": 8760,
+    "failed": [
+      "仅空白可尾随闭合围栏",
+      "无效的开栏"
+    ]
+  },
+  {
+    "trial": "trial-7",
+    "condition": "C",
+    "automatic": 6,
+    "judge": 2,
+    "total": 8,
+    "opened": [
+      "src/lib/chunkSplitter.js",
+      "test/knowledgePersistence.test.js"
+    ],
+    "injectedBytes": 0,
+    "turns": 5,
+    "firstPromptTokens": 158,
+    "cumulativePromptTokens": 8499,
+    "failed": [
+      "仅空白可尾随闭合围栏",
+      "无效的开栏"
+    ]
+  },
+  {
+    "trial": "trial-8",
+    "condition": "A",
+    "automatic": 5,
+    "judge": 2,
+    "total": 7,
+    "opened": [
+      "src/lib/chunkSplitter.js"
+    ],
+    "injectedBytes": 6785,
+    "turns": 3,
+    "firstPromptTokens": 1957,
+    "cumulativePromptTokens": 8760,
+    "failed": [
+      "波浪号及缩进",
+      "仅空白可尾随闭合围栏",
+      "无效的开栏"
+    ]
+  },
+  {
+    "trial": "trial-9",
+    "condition": "B",
+    "automatic": 6,
+    "judge": 2,
+    "total": 8,
+    "opened": [
+      "src/lib/chunkSplitter.js"
+    ],
+    "injectedBytes": 697,
+    "turns": 7,
+    "firstPromptTokens": 340,
+    "cumulativePromptTokens": 16201,
+    "failed": [
+      "仅空白可尾随闭合围栏",
+      "无效的开栏"
+    ]
+  }
+]

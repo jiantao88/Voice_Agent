@@ -14,7 +14,6 @@ export default defineConfig({
         'ws',
         'dotenv',
         'openai',
-        '@tavily/core',
         'pdf-parse',
         'sherpa-onnx-node',
         'better-sqlite3',

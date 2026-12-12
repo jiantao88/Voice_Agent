@@ -16,7 +16,7 @@ export function replaceAll(text, from, to, caseSensitive = false) {
   const source = String(text ?? '');
   if (!pattern) return { text: source, count: 0 };
   const matches = source.match(pattern);
-  return { text: source.replace(pattern, String(to ?? '')), count: matches?.length || 0 };
+  return { text: source.replace(pattern, () => String(to ?? '')), count: matches?.length || 0 };
 }
 
 export function applyReplacements(text, replacements = []) {

@@ -1,15 +1,9 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { usableTurns, buildLocalSessionSummary } from './sessionSummary.js';
+import { normalizeTurnText, buildLocalSessionSummary } from './sessionSummary.js';
 import { replaceAll } from './glossary.js';
 import { migrateJsonStore, openSessionDatabase } from './sessionDatabase.js';
-import { app } from 'electron';
-
-function defaultStorePath() {
-  const baseDir = app?.getPath ? app.getPath('userData') : process.cwd();
-  return path.join(baseDir, 'interview-review', 'sessions.db');
-}
+import { readJson, writeAtomic, userFile } from './jsonFile.js';
 
 function sealGaps(session) {
   for (const gap of session?.gaps || []) {
@@ -32,7 +26,7 @@ function compactSession(session) {
     mode: session.mode,
     startedAt: session.startedAt,
     endedAt: session.endedAt || '',
-    segmentCount: session.segments?.length || 0,
+    segmentCount: session.segmentCount ?? session.segments?.length ?? 0,
     questionCount: session.review?.summary?.totalQuestions || 0,
     weakQuestionCount: session.review?.summary?.weakQuestionCount || 0,
     knowledgeCount: session.knowledgeCount || 0,
@@ -56,9 +50,9 @@ export class InterviewSessionStore {
     asrEngine = '',
     lang = '',
     keepAudio = true,
-  } = {}) {
+  } = {}, { detached = false } = {}) {
     this.#load();
-    const active = this.getActiveSession();
+    const active = detached ? null : this.getActiveSession();
     if (active && !active.endedAt) return active;
 
     const now = new Date().toISOString();
@@ -83,24 +77,26 @@ export class InterviewSessionStore {
       knowledgeCount: 0,
     };
     this.sessions.unshift(session);
-    this.activeSessionId = session.id;
-    this.#save();
+    if (!detached) this.activeSessionId = session.id;
+    this.#save(session, { created: true });
     return session;
   }
 
-  recordSegment(segment, sessionId = this.activeSessionId) {
+  recordSegment(segment, sessionId) {
     this.#load();
-    const session = this.getSession(sessionId);
-    if (!session || !segment) return null;
+    const session = this.getSession(sessionId === undefined ? this.activeSessionId : sessionId);
+    if (!session || session.endedAt || !segment) return null;
     const text = String(segment.text || '');
-    if (!text.trim() && segment.action !== 'start') return session;
+    if (!text.trim() && !['start', 'remove'].includes(segment.action)) return session;
 
-    const key = String(segment.id ?? `${segment.source || 'default'}-${Date.now()}`);
-    const existingIndex = session.segments.findIndex(item => String(item.id) === key);
+    const key = String(segment.id ?? crypto.randomUUID());
+    const last = session.segments.at(-1);
+    const existingIndex = last && String(last.id) === key
+      ? session.segments.length - 1 : session.segments.findIndex(item => String(item.id) === key);
     if (segment.action === 'remove') {
       if (existingIndex >= 0) {
         session.segments.splice(existingIndex, 1);
-        this.#save();
+        this.#save(session, { removed: key, seq: existingIndex });
       }
       return session;
     }
@@ -139,13 +135,14 @@ export class InterviewSessionStore {
       session.cursors = session.cursors || {};
       session.cursors[source === 'default' ? 'mic' : source] = durationMs;
     }
-    this.#save();
+    const seq = existingIndex < 0 ? session.segments.length - 1 : existingIndex;
+    this.#save(session, { segment: session.segments[seq], seq });
     return session;
   }
 
-  recordAIInteraction(interaction, sessionId = this.activeSessionId) {
+  recordAIInteraction(interaction, sessionId) {
     this.#load();
-    const session = this.getSession(sessionId);
+    const session = this.getSession(sessionId === undefined ? this.activeSessionId : sessionId);
     if (!session || !interaction) return null;
     session.aiInteractions.push({
       id: crypto.randomUUID(),
@@ -154,20 +151,20 @@ export class InterviewSessionStore {
       citations: interaction.citations || [],
       createdAt: new Date().toISOString(),
     });
-    this.#save();
+    this.#save(session, { interaction: session.aiInteractions.at(-1) });
     return session;
   }
 
-  endSession(sessionId = this.activeSessionId, { review = null, knowledgeCount = 0 } = {}) {
+  endSession(sessionId, { review = null, knowledgeCount = 0 } = {}) {
     this.#load();
-    const session = this.getSession(sessionId);
+    const session = this.getSession(sessionId === undefined ? this.activeSessionId : sessionId);
     if (!session) return null;
     session.endedAt = new Date().toISOString();
     session.review = review;
     session.knowledgeCount = knowledgeCount;
     if (this.activeSessionId === session.id) this.activeSessionId = null;
     sealGaps(session);
-    this.#save();
+    this.#save(session, {});
     return session;
   }
 
@@ -178,7 +175,7 @@ export class InterviewSessionStore {
     if (session.title === defaultSessionTitle(session.startedAt, session.scene) || session.title?.startsWith('面试复盘 ')) {
       session.title = summary.headline;
     }
-    this.#save();
+    this.#save(session, {});
     return session;
   }
 
@@ -189,22 +186,27 @@ export class InterviewSessionStore {
 
   getSession(id) {
     this.#load();
-    return this.sessions.find(session => session.id === id) || null;
+    if (!id) return null;
+    const cached = this.sessions.find(session => session.id === id);
+    if (cached) return cached;
+    const saved = this.database?.loadSession(id);
+    if (saved) this.sessions.push(saved);
+    return saved || null;
   }
 
   listSessions() {
     this.#load();
-    return this.sessions
+    return (this.database?.listHistory() ?? this.sessions)
       .filter(session => session.endedAt && session.review && (
         Number(session.review?.summary?.totalQuestions || 0) > 0
         || Boolean(session.review?.conversationSummary?.headline)
-        || usableTurns(session.segments).length > 0
+        || (session.hasContent ?? (Object.values(session.tracks || {}).some(track => track.bytes > 0)
+          || session.segments?.some(segment => normalizeTurnText(segment?.text).length >= 2)))
       ))
       .map(compactSession);
   }
 
   replaceText(sessionId, { from, to, caseSensitive = false } = {}) {
-    this.#load();
     const session = this.getSession(sessionId);
     if (!session) return { count: 0, session: null };
     let count = 0;
@@ -215,30 +217,28 @@ export class InterviewSessionStore {
       segment.updatedAt = new Date().toISOString();
       count += replaced.count;
     }
-    if (count) this.#save();
+    if (count) this.#save(session);
     return { count, session };
   }
 
   noteTracks(sessionId, tracks = {}, status = '') {
-    this.#load();
     const session = this.getSession(sessionId);
     if (!session) return null;
     session.tracks = { ...(session.tracks || {}), ...tracks };
     if (status) session.audioStatus = status;
-    this.#save();
+    this.#save(session, { tracks });
     return session;
   }
 
-  persist(sessionId) {
-    this.#load();
+  persist(sessionId, changes) {
     const session = this.getSession(sessionId);
     if (!session) return null;
-    this.#save();
+    if (changes) Object.assign(session, changes);
+    this.#save(session);
     return session;
   }
 
   recordGap(sessionId, gap) {
-    this.#load();
     const session = this.getSession(sessionId);
     if (!session || !gap) return null;
     const source = gap.source === 'system' || gap.sourceId === 'system' ? 'system' : 'mic';
@@ -250,24 +250,20 @@ export class InterviewSessionStore {
       at: gap.at || new Date().toISOString(),
       startMs: Number.isFinite(Number(gap.startMs)) ? Number(gap.startMs) : 0,
     }].slice(-20);
-    this.#save();
+    this.#save(session, {});
     return session;
   }
 
   discardSession(id) {
-    this.#load();
-    const before = this.sessions.length;
+    if (!this.getSession(id)) return false;
     this.sessions = this.sessions.filter(session => session.id !== id);
     if (this.activeSessionId === id) this.activeSessionId = null;
-    if (this.sessions.length !== before) {
-      this.#save();
-      return true;
-    }
-    return false;
+    this.#save(null, { deleteId: id });
+    return true;
   }
 
   #path() {
-    if (!this.storePath) this.storePath = defaultStorePath();
+    if (!this.storePath) this.storePath = userFile('interview-review/sessions.db');
     return this.storePath;
   }
 
@@ -275,44 +271,32 @@ export class InterviewSessionStore {
     if (this.sessions) return;
     const p = this.#path();
     if (p.endsWith('.db')) {
+      const database = openSessionDatabase(p);
       try {
-        this.database = openSessionDatabase(p);
-        migrateJsonStore(this.database, path.join(path.dirname(p), 'sessions.json'));
-        const state = this.database.loadState();
-        this.sessions = state.sessions;
-        this.activeSessionId = state.activeSessionId || null;
-      } catch (error) {
-        console.error('[InterviewSessionStore] Failed to load database:', error);
+        migrateJsonStore(database, path.join(path.dirname(p), 'sessions.json'));
+        this.activeSessionId = database.activeId();
         this.sessions = [];
-        this.activeSessionId = null;
+        this.database = database;
+      } catch (error) {
+        database.close();
+        throw error;
       }
     } else {
-      try {
-        if (!fs.existsSync(p)) {
-          this.sessions = [];
-        } else {
-          const data = JSON.parse(fs.readFileSync(p, 'utf-8'));
-          this.sessions = Array.isArray(data.sessions) ? data.sessions : [];
-          this.activeSessionId = data.activeSessionId || null;
-        }
-      } catch (error) {
-        console.error('[InterviewSessionStore] Failed to load sessions:', error);
-        this.sessions = [];
-        this.activeSessionId = null;
-      }
+      const state = readJson(p, { sessions: [] });
+      if (!Array.isArray(state.sessions)) throw new Error('无法读取历史会话格式');
+      this.sessions = state.sessions;
+      this.activeSessionId = state.activeSessionId || null;
     }
   }
 
-  recoverInterrupted() {
+  recoverInterrupted(restoreTracks, { includePrevious = true } = {}) {
     this.#load();
-    this.#closeInterrupted();
-    return this.sessions.filter(session => session.audioStatus === 'interrupted');
-  }
-
-  #closeInterrupted() {
-    let changed = false;
-    for (const session of this.sessions) {
-      if (session.endedAt) continue;
+    const pending = this.database
+      ? this.database.unfinishedIds().map(id => this.getSession(id))
+      : this.sessions.filter(session => !session.endedAt);
+    for (const session of pending) {
+      try { restoreTracks?.(session); }
+      catch (error) { this.#invalidate(); throw error; }
       session.endedAt = new Date().toISOString();
       session.audioStatus = 'interrupted';
       sealGaps(session);
@@ -323,28 +307,36 @@ export class InterviewSessionStore {
           conversationSummary: buildLocalSessionSummary(session.segments || []),
         };
       }
-      changed = true;
     }
-    if (this.activeSessionId) {
+    if (pending.length || this.activeSessionId) {
       this.activeSessionId = null;
-      changed = true;
+      this.#save(null, { recovered: pending });
     }
-    if (changed) this.#save();
+    if (!includePrevious) return pending;
+    if (this.database) return this.database.interruptedIds().map(id => this.getSession(id));
+    return this.sessions.filter(session => session.audioStatus === 'interrupted');
   }
 
-  #save() {
-    if (this.database) {
-      this.database.saveState({ activeSessionId: this.activeSessionId, sessions: this.sessions });
-      return;
+  #invalidate() {
+    this.database?.close();
+    this.database = null;
+    this.sessions = null;
+    this.activeSessionId = null;
+  }
+
+  #save(session, change) {
+    try {
+      if (this.database) {
+        if (session) this.database.saveSession(session, this.activeSessionId, change);
+        else if (change?.deleteId) this.database.deleteSession(change.deleteId, this.activeSessionId);
+        else this.database.finishRecovery(change.recovered);
+      } else {
+        writeAtomic(this.#path(), JSON.stringify({ activeSessionId: this.activeSessionId, sessions: this.sessions }));
+      }
+    } catch (error) {
+      this.#invalidate();
+      throw error;
     }
-    const p = this.#path();
-    fs.mkdirSync(path.dirname(p), { recursive: true });
-    const temp = `${p}.${process.pid}.tmp`;
-    fs.writeFileSync(temp, JSON.stringify({
-      activeSessionId: this.activeSessionId,
-      sessions: this.sessions,
-    }));
-    fs.renameSync(temp, p);
   }
 }
 

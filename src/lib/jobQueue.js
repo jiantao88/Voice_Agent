@@ -43,7 +43,7 @@ export function createJobQueue({ onUpdate } = {}) {
     job.done = Promise.resolve()
       .then(() => run(job.controller.signal, progress))
       .then(result => {
-        if (job.status === 'cancelled') return result;
+        if (job.controller.signal.aborted) throw new Error('已取消');
         job.status = 'done';
         job.progress = 100;
         publish(job);
@@ -54,7 +54,7 @@ export function createJobQueue({ onUpdate } = {}) {
         job.error = error?.message || String(error);
         publish(job);
         throw error;
-      });
+      }).finally(() => jobs.set(job.id, publicJob(job)));
     return job;
   }
 
@@ -64,7 +64,7 @@ export function createJobQueue({ onUpdate } = {}) {
     if (job.cancelable && job.status === 'running') {
       job.status = 'cancelled';
       job.message = '正在取消';
-      job.controller.abort();
+      job.controller.abort(new Error('已取消'));
       publish(job);
     }
     return publicJob(job);

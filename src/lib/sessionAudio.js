@@ -10,20 +10,16 @@ export function asInt16(pcmData) {
   if (pcmData instanceof Int16Array) return pcmData;
   if (ArrayBuffer.isView(pcmData)) {
     const bytes = pcmData.byteLength - (pcmData.byteLength % 2);
-    const copy = new Int16Array(bytes / 2);
-    const view = new DataView(pcmData.buffer, pcmData.byteOffset, bytes);
-    for (let i = 0; i < copy.length; i++) copy[i] = view.getInt16(i * 2, true);
-    return copy;
+    const view = new Uint8Array(pcmData.buffer, pcmData.byteOffset, bytes);
+    return new Int16Array(view.slice().buffer);
   }
   if (pcmData instanceof ArrayBuffer) return asInt16(new Uint8Array(pcmData));
   if (Array.isArray(pcmData)) return Int16Array.from(pcmData);
   return new Int16Array();
 }
 
-export function pcmToWav(pcm, sampleRate = SAMPLE_RATE) {
-  const samples = asInt16(pcm);
-  const dataBytes = samples.length * 2;
-  const buffer = Buffer.alloc(44 + dataBytes);
+function wavHeader(dataBytes, sampleRate) {
+  const buffer = Buffer.alloc(44);
   buffer.write('RIFF', 0);
   buffer.writeUInt32LE(36 + dataBytes, 4);
   buffer.write('WAVE', 8);
@@ -37,8 +33,14 @@ export function pcmToWav(pcm, sampleRate = SAMPLE_RATE) {
   buffer.writeUInt16LE(16, 34);
   buffer.write('data', 36);
   buffer.writeUInt32LE(dataBytes, 40);
-  for (let i = 0; i < samples.length; i++) buffer.writeInt16LE(samples[i], 44 + i * 2);
+
   return buffer;
+}
+
+export function pcmToWav(pcm, sampleRate = SAMPLE_RATE) {
+  const samples = asInt16(pcm);
+  const data = Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength);
+  return Buffer.concat([wavHeader(data.length, sampleRate), data]);
 }
 
 export function wavToPcm(buffer) {
@@ -47,7 +49,7 @@ export function wavToPcm(buffer) {
     throw new Error('不是 WAV 音频');
   }
   let offset = 12;
-  let sampleRate = SAMPLE_RATE;
+  let sampleRate = 0;
   let channels = 1;
   let dataOffset = -1;
   let dataBytes = 0;
@@ -55,7 +57,12 @@ export function wavToPcm(buffer) {
     const id = source.toString('ascii', offset, offset + 4);
     const size = source.readUInt32LE(offset + 4);
     const start = offset + 8;
+    if (start + size > source.length) throw new Error('WAV 音频数据不完整');
     if (id === 'fmt ') {
+      if (size < 16) throw new Error('无效的 WAV 格式头');
+      if (source.readUInt16LE(start) !== 1 || source.readUInt16LE(start + 14) !== 16) {
+        throw new Error('此 WAV 编码需要 ffmpeg');
+      }
       channels = source.readUInt16LE(start + 2);
       sampleRate = source.readUInt32LE(start + 4);
     } else if (id === 'data') {
@@ -66,11 +73,16 @@ export function wavToPcm(buffer) {
     offset = start + size + (size % 2);
   }
   if (dataOffset < 0) throw new Error('WAV 里没有音频数据');
-  const available = Math.min(dataBytes, source.length - dataOffset);
+  if (!sampleRate || !channels) throw new Error('WAV 采样率或通道无效');
+  const available = dataBytes;
   const frameBytes = Math.max(1, channels) * 2;
   const frames = Math.floor(available / frameBytes);
   const samples = new Int16Array(frames);
-  for (let i = 0; i < frames; i++) samples[i] = source.readInt16LE(dataOffset + i * frameBytes);
+  for (let i = 0; i < frames; i++) {
+    let sum = 0;
+    for (let ch = 0; ch < channels; ch++) sum += source.readInt16LE(dataOffset + i * frameBytes + ch * 2);
+    samples[i] = Math.round(sum / channels);
+  }
   return { samples, sampleRate, channels };
 }
 
@@ -82,6 +94,42 @@ export function slicePcm(pcm, startMs = 0, endMs = Infinity, sampleRate = SAMPLE
   return samples.subarray(start, end);
 }
 
+function writeFully(fd, chunk) {
+  let offset = 0;
+  while (offset < chunk.length) {
+    const size = fs.writeSync(fd, chunk, offset, chunk.length - offset);
+    if (!size) throw new Error('录音写入中断');
+    offset += size;
+  }
+}
+
+function saveWav(info, target) {
+  const temporary = target + '.tmp';
+  const input = fs.openSync(info.filePath, 'r');
+  try {
+    const output = fs.openSync(temporary, 'w');
+    try {
+      writeFully(output, wavHeader(info.bytes, info.sampleRate));
+      const buffer = Buffer.allocUnsafe(256 * 1024);
+      let size;
+      while ((size = fs.readSync(input, buffer, 0, buffer.length)) > 0) writeFully(output, buffer.subarray(0, size));
+    } finally { fs.closeSync(output); }
+    fs.renameSync(temporary, target);
+  } finally { fs.closeSync(input); }
+}
+
+export function recoverTracks(root, session) {
+  if (session.keepAudio === false || !session.id || path.basename(session.id) !== session.id || /^\.+$/.test(session.id)) return;
+  for (const source of ['mic', 'system']) {
+    const filePath = path.join(root, session.id, source + '.pcm');
+    const stat = fs.statSync(filePath, { throwIfNoEntry: false });
+    if (!stat?.isFile() || !stat.size) continue;
+    session.tracks ||= {};
+    session.tracks[source] = { ...session.tracks[source], filePath, bytes: stat.size,
+      sampleRate: SAMPLE_RATE, durationMs: Math.round(stat.size / 32) };
+  }
+}
+
 function createTrackWriter(filePath) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const fd = fs.openSync(filePath, 'a');
@@ -91,9 +139,8 @@ function createTrackWriter(filePath) {
     append(pcm) {
       const samples = asInt16(pcm);
       if (!samples.length) return this.snapshot(false);
-      const chunk = Buffer.alloc(samples.length * 2);
-      for (let i = 0; i < samples.length; i++) chunk.writeInt16LE(samples[i], i * 2);
-      fs.writeSync(fd, chunk);
+      const chunk = Buffer.from(samples.buffer, samples.byteOffset, samples.byteLength);
+      writeFully(fd, chunk);
       bytes += chunk.length;
       sinceSync += chunk.length;
       const synced = sinceSync >= SYNC_BYTES;
@@ -113,8 +160,7 @@ function createTrackWriter(filePath) {
       };
     },
     close() {
-      fs.fsyncSync(fd);
-      fs.closeSync(fd);
+      try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
       return this.snapshot(true);
     },
   };
@@ -145,8 +191,9 @@ export function openSessionAudio(root, sessionId) {
       for (const [source, writer] of writers) {
         const info = writer.close();
         const wavPath = path.join(dir, `${source}.wav`);
-        fs.writeFileSync(wavPath, pcmToWav(fs.readFileSync(info.filePath)));
-        tracks[source] = { ...info, wavPath };
+        tracks[source] = info;
+        try { saveWav(info, wavPath); tracks[source].wavPath = wavPath; }
+        catch (error) { console.warn('WAV 导出失败，已保留 PCM 音轨', error.message); }
       }
       return tracks;
     },
@@ -157,22 +204,19 @@ export function readTrackPcm(track = {}) {
   const file = track.filePath && fs.existsSync(track.filePath) ? track.filePath : track.wavPath;
   if (!file || !fs.existsSync(file)) return new Int16Array();
   if (file.endsWith('.wav')) return wavToPcm(fs.readFileSync(file)).samples;
-  const source = fs.readFileSync(file);
-  const samples = new Int16Array(Math.floor(source.length / 2));
-  for (let i = 0; i < samples.length; i++) samples[i] = source.readInt16LE(i * 2);
-  return samples;
+  return asInt16(fs.readFileSync(file));
 }
 
-export function decodeWithFfmpeg(filePath) {
+export function decodeWithFfmpeg(filePath, signal) {
   return new Promise((resolve, reject) => {
     const child = spawn('ffmpeg', ['-v', 'error', '-i', filePath, '-ac', '1', '-ar', String(SAMPLE_RATE), '-f', 's16le', 'pipe:1'], {
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'pipe'], signal,
     });
     const chunks = [];
     let failed = '';
     child.stdout.on('data', chunk => chunks.push(chunk));
     child.stderr.on('data', chunk => { failed += chunk.toString(); });
-    child.once('error', () => reject(new Error('需要安装 ffmpeg 才能导入这种音频')));
+    child.once('error', err => reject(err.code === 'ENOENT' ? new Error('需要安装 ffmpeg 才能导入这种音频') : err));
     child.once('close', code => {
       if (code !== 0) {
         reject(new Error(failed.trim() || '无法解码音频'));
@@ -183,9 +227,15 @@ export function decodeWithFfmpeg(filePath) {
   });
 }
 
-export async function decodeAudioFile(filePath) {
+export async function decodeAudioFile(filePath, signal) {
   if (filePath.toLowerCase().endsWith('.wav')) {
-    const decoded = wavToPcm(fs.readFileSync(filePath));
+    let decoded;
+    try { decoded = wavToPcm(await fs.promises.readFile(filePath, { signal })); }
+    catch (error) {
+      if (error.message.includes('需要 ffmpeg')) return decodeWithFfmpeg(filePath, signal);
+      throw error;
+    }
+    if (!decoded.samples.length) throw new Error('音频为空');
     if (decoded.sampleRate === SAMPLE_RATE) return decoded.samples;
     const ratio = decoded.sampleRate / SAMPLE_RATE;
     const length = Math.max(1, Math.round(decoded.samples.length / ratio));
@@ -196,5 +246,5 @@ export async function decodeAudioFile(filePath) {
     }
     return output;
   }
-  return decodeWithFfmpeg(filePath);
+  return decodeWithFfmpeg(filePath, signal);
 }

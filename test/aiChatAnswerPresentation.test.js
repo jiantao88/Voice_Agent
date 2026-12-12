@@ -62,7 +62,7 @@ function createElements() {
 }
 
 describe('AI answer presentation', () => {
-  it('buffers stream chunks and reveals the complete answer once', async () => {
+  it('shows each stream chunk before the final markdown answer', async () => {
     const callbacks = {};
     let finishCompletion;
     const completion = new Promise(resolve => { finishCompletion = resolve; });
@@ -89,9 +89,9 @@ describe('AI answer presentation', () => {
     const request = aiChat.requestAICompletion('为什么 React 需要 key？');
     callbacks.question('为什么 React 需要 key？');
     callbacks.stream('第一句。');
+    expect(elements.aiResponse.innerHTML).toContain('第一句。');
     callbacks.stream('第二句。');
-
-    expect(elements.aiResponse.innerHTML).toBe('');
+    expect(elements.aiResponse.innerHTML).toContain('第一句。第二句。');
     expect(elements.aiResponse.classList.contains('loading')).toBe(true);
 
     callbacks.streamEnd({ citations: [] });
@@ -100,6 +100,10 @@ describe('AI answer presentation', () => {
     expect(elements.aiResponse.classList.contains('loading')).toBe(false);
     expect(elements.aiResponse.scrollTop).toBe(0);
     expect(history[0].answer).toContain('第一句。第二句。');
+
+    callbacks.stream('迟到片段');
+    expect(elements.aiResponse.innerHTML).toContain('第一句。第二句。');
+    expect(elements.aiResponse.innerHTML).not.toContain('迟到片段');
 
     finishCompletion({ success: true });
     await request;
@@ -111,6 +115,7 @@ it('preserves the previous answer and its question until a new answer completes'
   const callbacks = {};
   let finish;
   const elements = createElements();
+  elements.candidateProgress = createElement();
   elements.aiResponse.innerHTML = '<p>旧回答</p>';
   elements.aiQuestion.textContent = '旧问题';
   const api = {
@@ -124,6 +129,7 @@ it('preserves the previous answer and its question until a new answer completes'
   const request = chat.requestAICompletion('新问题');
   callbacks.question('新问题'); callbacks.stream('新回答');
   expect(elements.aiResponse.innerHTML).toContain('旧回答');
+  expect(elements.candidateProgress.textContent).toContain('新回答');
   expect(elements.aiQuestion.textContent).toBe('旧问题');
   callbacks.end({ citations: [] });
   expect(elements.aiResponse.innerHTML).toContain('新回答');
@@ -156,4 +162,13 @@ it('does not replace a history answer until the user accepts the completed respo
   expect(elements.aiQuestion.textContent).toBe('新问题');
   expect(elements.aiResponse.dataset.history).toBeUndefined();
   finish({success:true}); await request;
+});
+
+it('keeps model markup as text and preserves usable web references', async () => {
+  const { renderMarkdown } = await import('../src/renderer/markup.js');
+  const html = renderMarkdown('**重点** <custom-example>示例</custom-example> [资料](https://example.org/doc)');
+  expect(html).toContain('<strong>重点</strong>');
+  expect(html).toContain('&lt;custom-example&gt;');
+  expect(html).toContain('href="https://example.org/doc"');
+  expect(renderMarkdown('[本地路径](file:///notes)')).not.toContain('href=');
 });

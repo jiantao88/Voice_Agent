@@ -12,10 +12,14 @@ function speakerLabel(segment) {
   return '发言';
 }
 
+export function normalizeTurnText(text) {
+  return String(text || '').replace(/\s+/g, ' ').trim();
+}
+
 export function usableTurns(segments = []) {
   const turns = [];
   for (const segment of segments) {
-    const text = String(segment?.text || '').replace(/\s+/g, ' ').trim();
+    const text = normalizeTurnText(segment?.text);
     if (text.length < 2) continue;
     const speaker = speakerLabel(segment);
     const last = turns[turns.length - 1];

@@ -15,7 +15,7 @@ function run(command, args) {
   return result.status === 0 ? 0 : result.status || 1;
 }
 
-const probe = spawnSync(electron, ['-e', "require('better-sqlite3')"], {
+const probe = spawnSync(electron, ['-e', "new (require('better-sqlite3'))(':memory:').close()"], {
   env,
   encoding: 'utf8',
 });

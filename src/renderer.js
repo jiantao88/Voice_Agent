@@ -1,15 +1,12 @@
 import { createCodingVoice } from './lib/codingVoice.js';
 import { mountCodingPanel } from './renderer/codingPanel.js';
 import { initWorkspace } from './renderer/workspace.js';
-import { marked } from 'marked';
 import { createSegmentManager } from './renderer/segmentManager.js';
 import { createAudioRecorder } from './renderer/audioRecorder.js';
 import { createAIChat } from './renderer/aiChat.js';
 import { createKnowledgeBase } from './renderer/knowledgeBase.js';
 import { createSettings } from './renderer/settings.js';
 import { createInterviewReviews } from './renderer/interviewReviews.js';
-
-marked.setOptions({ breaks: true, gfm: true });
 
 // --- DOM 元素集合 ---
 const $ = (id) => document.getElementById(id);

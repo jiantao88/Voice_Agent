@@ -132,16 +132,7 @@ class ResumeAnalyzer {
   }
 
   async storeKnowledge(filename, docs, send) {
-    // 先删除同名文件的旧知识文档
-    pineconeService.documents = pineconeService.documents.filter(
-      d => !(d.filename === filename && d.type === 'knowledge')
-    );
-
-    // 从 category 自动推断 position/domain，并更新 groups
-    const groups = pineconeService.getGroups();
-    const categoryMap = this.#buildCategoryMap(docs, groups);
-    pineconeService.saveGroups(groups);
-
+    const prepared = [];
     for (let i = 0; i < docs.length; i++) {
       try {
         const doc = docs[i];
@@ -153,12 +144,8 @@ class ResumeAnalyzer {
           console.error(`[ResumeAnalyzer] Embedding failed for "${doc.topic}":`, embErr.message);
         }
 
-        const mapped = categoryMap.get(doc.category) || { position: '', domain: '' };
-
-        pineconeService.documents.push({
+        prepared.push({
           id: crypto.randomUUID(),
-          position: mapped.position,
-          domain: mapped.domain,
           sourceType: 'pdf',
           createdAt: Date.now(),
           updatedAt: Date.now(),
@@ -183,7 +170,12 @@ class ResumeAnalyzer {
       }
     }
 
-    pineconeService.save();
+    if (!prepared.length) throw new Error('没有生成可保存的知识点');
+    const groups = pineconeService.getGroups();
+    const categoryMap = this.#buildCategoryMap(prepared, groups);
+    for (const doc of prepared) Object.assign(doc, categoryMap.get(doc.category));
+    pineconeService.saveGroups(groups);
+    pineconeService.replaceDocument(filename, prepared, 'knowledge');
     console.log(`[ResumeAnalyzer] Stored ${docs.length} knowledge docs for ${filename}`);
   }
 

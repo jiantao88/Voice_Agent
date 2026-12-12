@@ -1,4 +1,10 @@
+import { escapeHTML } from './markup.js';
 import { isVirtualInputLabel } from './audioProcessing.js';
+
+function readSetting(key, fallback) {
+  try { return JSON.parse(localStorage.getItem(key)) ?? fallback; }
+  catch { return fallback; }
+}
 
 export function createSettings({ elements, electronAPI }) {
   const { settingsBtn, settingsPanel, langSelect, asrEngineSelect, audioDeviceSelect,
@@ -10,13 +16,13 @@ export function createSettings({ elements, electronAPI }) {
   let currentMode = 'candidate';
   let activePosition = localStorage.getItem('active-position') || '';
   let selectedHistoryItem = null;
-  let history = JSON.parse(localStorage.getItem('interview-history') || '[]');
+  const savedHistory = readSetting('interview-history', []);
+  let history = Array.isArray(savedHistory) ? savedHistory.filter(item => item && typeof item === 'object') : [];
 
   // --- Settings panel ---
   function loadSettings() {
-    const saved = localStorage.getItem('vtt-settings');
-    if (saved) {
-      const s = JSON.parse(saved);
+    const s = readSetting('vtt-settings', null);
+    if (s) {
       langSelect.value = s.lang || 'zh';
       if (s.asrEngine) asrEngineSelect.value = s.asrEngine;
     }
@@ -256,7 +262,7 @@ export function createSettings({ elements, electronAPI }) {
     if (result.canceled) {
       elements.agentPanel.classList.add('hidden');
     } else if (!result.success) {
-      elements.agentContent.innerHTML = `<div class="inline-error">上传失败：${result.error || '请稍后重试'}</div>`;
+      elements.agentContent.innerHTML = `<div class="inline-error">上传失败：${escapeHTML(result.error || '请稍后重试')}</div>`;
     }
     refreshPDFList();
   });

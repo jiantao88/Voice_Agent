@@ -15,39 +15,6 @@ ${conversation}
 ${CANDIDATE_ANSWER_INSTRUCTION}`;
 }
 
-export function buildKnowledgeCheckPrompt(conversation) {
-  return `You are an AI assistant that needs to determine if you have sufficient knowledge to answer a question.
-
-Conversation: ${conversation}
-
-Analyze this conversation and determine:
-1. Is there a clear question being asked?
-2. Do you have sufficient knowledge to provide a comprehensive answer?
-3. Or would you need external documents/context to give a complete response?
-
-Respond with ONLY one of these formats:
-- "KNOWN: [brief answer preview]" - if you can answer comprehensively
-- "NEED_CONTEXT: [what specific information you need]" - if you need external sources
-
-Examples:
-- For "What is React?" → "KNOWN: React is a JavaScript library..."
-- For "What's my GPA?" → "NEED_CONTEXT: Personal academic information"
-- For "Company policy on remote work?" → "NEED_CONTEXT: Specific company policies"`;
-}
-
-export function buildRAGPrompt(bg, conversation, extractedQuestion, context) {
-  return `You are an expert AI interview assistant. Use the provided context along with your knowledge to give the most comprehensive and accurate answer possible.
-
-Context Information:
-${context}
-
-${bg ? `Background: ${bg}` : ''}
-
-Question: ${extractedQuestion}
-
-Provide a clear, comprehensive response using both the context and your expertise:`;
-}
-
 export function buildContextualRAGPrompt(bg, conversation, history, extractedQuestion, context) {
   const historyBlock = history
     ? `\n对话历史（用于理解追问上下文）:\n${history}\n`
@@ -85,7 +52,7 @@ ${transcript}
 请提供：
 1. 对候选人回答的评分（1-10分）
 2. 回答的优点
-3. 需要改进的���方
+3. 需要改进的地方
 4. 建议的追问方向`;
 }
 

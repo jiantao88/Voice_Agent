@@ -43,35 +43,26 @@ class RAGOrchestrator {
       const pdfResults = await pineconeService.searchSimilarContent(enhancedQuery, 5, { position }).catch(() => []);
       const searchMetrics = pineconeService.getLastSearchMetrics();
       const pdfLatencyMs = Date.now() - pdfStart;
-      const webSearchResponse = { results: [] };
-      const webLatencyMs = 0;
-
-      const metricsEvent = searchMetrics
-        ? this.#getMetricsLogger().recordSearch({
-            queryId,
-            position: position || '',
-            ...searchMetrics,
-          })
-        : null;
-      const todaySummary = this.#getMetricsLogger().getTodaySummary();
       if (debugTrace) {
+        try {
+          const logger = this.#getMetricsLogger();
+          debugTrace.knowledgeMetrics = searchMetrics
+            ? logger.recordSearch({ queryId, position: position || '', ...searchMetrics })
+            : null;
+          debugTrace.knowledgeMetricsSummary = logger.getTodaySummary();
+        } catch (error) { console.warn('无法记录检索指标', error.message); }
         debugTrace.timings.pdfSearch = pdfLatencyMs;
-        debugTrace.timings.webSearch = webLatencyMs;
+        debugTrace.timings.webSearch = 0;
         debugTrace.webSearchSkipped = true;
         debugTrace.webSearchSkipReason = 'disabled';
-        debugTrace.knowledgeMetrics = metricsEvent;
-        debugTrace.knowledgeMetricsSummary = todaySummary;
         debugTrace.pdfResults = pdfResults.map(r => ({
           id: r.id, content: r.content.substring(0, 200), score: r.score,
           filename: r.metadata?.filename, position: r.position, domain: r.domain, page: r.page,
           matchSources: r.matchSources || [],
         }));
-        debugTrace.webResults = (webSearchResponse.results || []).map(r => ({
-          content: (r.snippet || '').substring(0, 200), score: r.score, link: r.link,
-        }));
+        debugTrace.webResults = [];
       }
-
-      const context = this.combineContexts(pdfResults, webSearchResponse.results);
+      const context = this.combineContexts(pdfResults, []);
 
       if (debugTrace) {
         debugTrace.timings.total = Date.now() - totalStart;

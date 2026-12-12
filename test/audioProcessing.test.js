@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  createAudioQueue,
+  createPcmFramer,
   createPlaybackEchoFilter,
   createSpeechSegmenter,
   findPhysicalMicrophone,
@@ -8,6 +10,35 @@ import {
   resolveTrackSampleRate,
   shouldRebuildSystemAudioContext,
 } from '../src/renderer/audioProcessing.js';
+
+function pushQuantized(framer, total, quantum = 128) {
+  const chunk = new Float32Array(quantum);
+  for (let sent = 0; sent < total;) {
+    const size = Math.min(quantum, total - sent);
+    framer.push(size === quantum ? chunk : chunk.subarray(0, size));
+    sent += size;
+  }
+}
+
+function framedCount(rate, total) {
+  let count = 0;
+  const framer = createPcmFramer(rate, pcm => { count += pcm.length; });
+  pushQuantized(framer, total);
+  framer.flush();
+  return count;
+}
+
+function framedSignal(rate, total) {
+  const input = new Float32Array(total);
+  for (let i = 0; i < total; i++) input[i] = Math.sin(i * 0.073) * 0.6;
+  const frames = [];
+  const framer = createPcmFramer(rate, pcm => frames.push(pcm));
+  for (let offset = 0; offset < input.length; offset += 128) {
+    framer.push(input.subarray(offset, Math.min(input.length, offset + 128)));
+  }
+  framer.flush();
+  return frames;
+}
 
 describe('system audio sample-rate helpers', () => {
   it('reads a positive track sample rate and ignores invalid values', () => {
@@ -46,11 +77,49 @@ describe('ASR audio resampling', () => {
     expect(output).toHaveLength(160);
     expect(output.every(value => Math.abs(value - 0.2) < 0.0001)).toBe(true);
   });
+
+  it('keeps one minute of worklet quanta on the 16 kHz clock', () => {
+    // Independent rounding of each 128-sample callback drifts to 967500 at
+    // 48 kHz and 950907 at 44.1 kHz. The framer uses the stream timeline.
+    expect(framedCount(16000, 16000 * 60)).toBe(960000);
+    expect(framedCount(44100, 44100 * 60)).toBe(960000);
+    expect(framedCount(48000, 48000 * 60)).toBe(960000);
+    expect(framedCount(48000, 48000 * 60 + 100)).toBe(Math.round((48000 * 60 + 100) * 16000 / 48000));
+  });
+});
+
+describe('startup audio queue', () => {
+  it('drops the oldest audio once the cap is exceeded and drains once', () => {
+    const queue = createAudioQueue(4);
+    queue.push('system', Int16Array.from([1, 2, 3, 4]));
+    queue.push('system', Int16Array.from([5, 6]));
+    queue.push('mic', Int16Array.from([9]));
+    queue.push('system', Int16Array.from([7, 8, 9]));
+    expect([...queue.drain('system').flatMap(chunk => [...chunk])]).toEqual([7, 8, 9]);
+    expect([...queue.drain('system').flatMap(chunk => [...chunk])]).toEqual([]);
+    expect([...queue.drain('mic').flatMap(chunk => [...chunk])]).toEqual([9]);
+  });
 });
 
 describe('playback echo on the microphone', () => {
   const audio = Int16Array.from({ length: 12000 }, (_, i) =>
     5000 * Math.sin(i * 0.09 + 2 * Math.sin(i * 0.011)) + 2300 * Math.cos(i * 0.19));
+
+  it('detects playback that arrived as 128-sample callbacks once it is framed', () => {
+    for (const rate of [16000, 44100, 48000]) {
+      const frames = framedSignal(rate, rate);
+      expect(frames.reduce((total, frame) => total + frame.length, 0)).toBe(16000);
+      expect(Math.min(...frames.map(frame => frame.length))).toBeGreaterThanOrEqual(768);
+      const filter = createPlaybackEchoFilter();
+      for (const frame of frames) filter.pushSystem(frame);
+      expect(frames.every(frame => filter.isPlaybackEcho(frame))).toBe(true);
+    }
+    const filter = createPlaybackEchoFilter();
+    const frame = framedSignal(16000, 16000)[0];
+    filter.pushSystem(frame);
+    expect(filter.isPlaybackEcho(frame.subarray(0, 128))).toBe(false);
+    expect(filter.isPlaybackEcho(frame)).toBe(true);
+  });
 
   it('detects a delayed, attenuated copy across system callback boundaries', () => {
     const filter = createPlaybackEchoFilter();

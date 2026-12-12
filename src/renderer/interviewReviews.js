@@ -1,14 +1,7 @@
 import { SUMMARY_TEMPLATES, defaultTemplateId } from '../lib/summaryTemplates.js';
 import { summarySections } from '../lib/sessionSummary.js';
 
-function escapeHTML(value) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+import { escapeHTML } from './markup.js';
 
 function formatDate(value) {
   if (!value) return '';

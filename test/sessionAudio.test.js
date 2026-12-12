@@ -105,3 +105,26 @@ describe('session audio', () => {
     expect(session.segments.every(segment => segment.text === '新的一句')).toBe(true);
   });
 });
+
+it('recovers a short recording made before the first periodic track checkpoint', async () => {
+  const { recoverTracks } = await import('../src/lib/sessionAudio.js');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'voice-recovery-'));
+  try {
+    const audio = openSessionAudio(dir, 'previous');
+    audio.append('system', new Int16Array(8000));
+    audio.close();
+    const session = { id: 'previous', tracks: {} };
+    recoverTracks(dir, session);
+    expect(session.tracks.system).toMatchObject({ bytes: 16000, durationMs: 500 });
+    const optedOut = { id: 'previous', keepAudio: false, tracks: {} };
+    recoverTracks(dir, optedOut);
+    expect(optedOut.tracks).toEqual({});
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+it('rejects invalid WAV metadata before using the sample rate to allocate memory', () => {
+  const wav = pcmToWav(Int16Array.from([1, 2]));
+  wav.writeUInt32LE(0, 24);
+  expect(() => wavToPcm(wav)).toThrow('采样率');
+  expect(() => wavToPcm(wav.subarray(0, 45))).toThrow('不完整');
+});

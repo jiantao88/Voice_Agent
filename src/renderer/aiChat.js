@@ -1,4 +1,4 @@
-import { marked } from 'marked';
+import { escapeHTML, renderMarkdown } from './markup.js';
 
 function pct(value) {
   return `${Math.round((value || 0) * 100)}%`;
@@ -30,7 +30,7 @@ function latencyWidth(value, max) {
 function latencyRow({ label, value, detail, skipped }, max) {
   const width = latencyWidth(value, max);
   const valueLabel = skipped ? '已跳过' : ms(value);
-  const detailHTML = detail ? `<span class="rag-latency-detail">${detail}</span>` : '';
+  const detailHTML = detail ? `<span class="rag-latency-detail">${escapeHTML(detail)}</span>` : '';
   const numericValue = Number(value || 0);
   const severity = !skipped && numericValue >= 5000
     ? ' critical'
@@ -121,14 +121,14 @@ export function buildRAGMetricsSummaryHTML(trace = {}) {
           <div class="rag-metric-row"><span>命中状态</span><strong>${hitLabel(metrics)}</strong></div>
           <div class="rag-metric-row"><span>Top 分数</span><strong>${topScore}</strong></div>
           <div class="rag-metric-row"><span>命中来源</span><strong>${sourceLabel}</strong></div>
-          <div class="rag-metric-row"><span>返回结果</span><strong>${metrics?.resultCount || 0} 条</strong></div>
+          <div class="rag-metric-row"><span>返回结果</span><strong>${escapeHTML(metrics?.resultCount || 0)} 条</strong></div>
           <div class="rag-metric-row"><span>总耗时</span><strong>${ms(metrics?.timings?.total)}</strong></div>
           <div class="rag-metric-row"><span>Embedding 缓存</span><strong>${cacheLabel}</strong></div>
           <div class="rag-metric-row"><span>Web 搜索</span><strong>${webLabel}</strong></div>
         </div>
         <div class="rag-metric-block">
           <div class="rag-metric-heading">今日统计</div>
-          <div class="rag-metric-row"><span>检索次数</span><strong>${summary?.searchCount || 0}</strong></div>
+          <div class="rag-metric-row"><span>检索次数</span><strong>${escapeHTML(summary?.searchCount || 0)}</strong></div>
           <div class="rag-metric-row"><span>知识库</span><strong>命中率 ${pct(summary?.hitRate)}</strong></div>
           <div class="rag-metric-row"><span>强命中率</span><strong>${pct(summary?.strongHitRate)}</strong></div>
           <div class="rag-metric-row"><span>缓存命中率</span><strong>${pct(summary?.embeddingCacheHitRate)}</strong></div>
@@ -155,12 +155,16 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
   let loadingTimer = null;
   let pendingQuestion = '';
   let pendingPresentation = null;
+  let streamIntoAnswer = false;
   elements.acceptAnswerBtn?.addEventListener('click', () => pendingPresentation?.());
 
   function updateLoadingMessage() {
     if (!isAIProcessing || !activeResponseTarget) return;
     const elapsedSeconds = Math.max(0, (Date.now() - processingStartedAt) / 1000);
-    const message = `${pendingQuestion && pendingQuestion !== aiQuestion.textContent ? `下一问题：${pendingQuestion} · ` : ''}${loadingStage}（已等待 ${Math.floor(elapsedSeconds)}s）`;
+    const preview = !streamIntoAnswer && aiStreamText
+      ? `：${aiStreamText.replace(/\s+/g, ' ').slice(0, 80)}`
+      : '';
+    const message = `${pendingQuestion && pendingQuestion !== aiQuestion.textContent ? `下一问题：${pendingQuestion} · ` : ''}${loadingStage}${preview}（已等待 ${Math.floor(elapsedSeconds)}s）`;
     if (activeResponseTarget.dataset.loadingMessage === message) return;
     activeResponseTarget.dataset.loadingMessage = message;
     const progress = activeResponseTarget === aiResponse ? elements.candidateProgress : elements.interviewerProgress;
@@ -191,6 +195,7 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
     recommendQuestionsBtn.disabled = true;
     evaluateAnswerBtn.disabled = true;
     clearEmptyState(target);
+    streamIntoAnswer = target.dataset.history !== 'true' && !target.innerText.trim();
     target.classList.add('loading');
     target.setAttribute('aria-busy', 'true');
     processingStartedAt = Date.now();
@@ -202,6 +207,7 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
 
   function resetAIProcessing() {
     isAIProcessing = false;
+    streamIntoAnswer = false;
     triggerAIBtn.disabled = false;
     recommendQuestionsBtn.disabled = false;
     evaluateAnswerBtn.disabled = false;
@@ -283,8 +289,12 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
 
   // --- IPC listeners ---
   electronAPI.onAIStream((chunk) => {
+    if (!isAIProcessing) return;
     aiStreamText += chunk;
     setLoadingStage('正在组织口语回答');
+    if (streamIntoAnswer && activeResponseTarget?.dataset.history !== 'true') {
+      activeResponseTarget.innerHTML = escapeHTML(aiStreamText).replaceAll('\n', '<br>');
+    }
   });
 
   electronAPI.onAIQuestion((question) => {
@@ -306,11 +316,7 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
     if (!answer.trim()) return;
     addToHistory(question, answer);
     const present = () => {
-      // Escape raw HTML before parsing model-generated Markdown.
-      target.innerHTML = marked.parse(answer.replace(/</g, '&lt;').replace(/>/g, '&gt;'));
-      target.querySelectorAll?.('a').forEach(link => {
-        if (!/^https?:/i.test(link.getAttribute('href') || '')) link.removeAttribute('href');
-      });
+      target.innerHTML = renderMarkdown(answer);
       target.scrollTop = 0;
       delete target.dataset.history;
       aiQuestion.textContent = question;
@@ -322,6 +328,8 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
       }
       elements.acceptAnswerBtn?.classList.add('hidden');
       pendingPresentation = null;
+      if (elements.candidateProgress) elements.candidateProgress.textContent = '';
+      if (elements.interviewerProgress) elements.interviewerProgress.textContent = '';
       target.dispatchEvent?.(new CustomEvent('answer-presented', { detail: data }));
     };
     const selection = globalThis.getSelection?.();
@@ -329,6 +337,8 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
     if (reading && elements.acceptAnswerBtn) {
       pendingPresentation = present;
       elements.acceptAnswerBtn.classList.remove('hidden');
+      const progress = target === aiResponse ? elements.candidateProgress : elements.interviewerProgress;
+      if (progress) progress.textContent = answer;
     } else present();
   });
 
@@ -419,12 +429,12 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
       const section = document.createElement('div');
       section.className = 'knowledge-item';
       section.id = `knowledge-${data.index}`;
-      section.innerHTML = `<div class="knowledge-topic">${data.topic}</div><div class="knowledge-body"></div>`;
+      section.innerHTML = `<div class="knowledge-topic">${escapeHTML(data.topic)}</div><div class="knowledge-body"></div>`;
       agentContent.appendChild(section);
     }
     agentKnowledgeText[data.index] += data.chunk;
     const body = document.querySelector(`#knowledge-${data.index} .knowledge-body`);
-    if (body) body.innerHTML = marked.parse(agentKnowledgeText[data.index]);
+    if (body) body.innerHTML = renderMarkdown(agentKnowledgeText[data.index]);
     agentContent.scrollTop = agentContent.scrollHeight;
   }
 
@@ -433,19 +443,19 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
 
     html += '<div class="debug-step"><div class="debug-step-label">问题提取</div>';
     if (trace.extractedQuestion) {
-      html += `<div class="debug-step-value">${trace.extractedQuestion.question}<br><span style="color:var(--muted)">置信度: ${Math.round(trace.extractedQuestion.confidence * 100)}% · 方式: ${trace.extractedQuestion.method}</span></div>`;
+      html += `<div class="debug-step-value">${escapeHTML(trace.extractedQuestion.question)}<br><span style="color:var(--muted)">置信度: ${Math.round(trace.extractedQuestion.confidence * 100)}% · 方式: ${escapeHTML(trace.extractedQuestion.method)}</span></div>`;
     } else {
       html += '<div class="debug-step-value" style="color:var(--muted)">未提取到问题</div>';
     }
     html += '</div>';
 
-    html += `<div class="debug-step"><div class="debug-step-label">搜索查询</div><div class="debug-step-value">${trace.searchQuery || '无'}</div></div>`;
+    html += `<div class="debug-step"><div class="debug-step-label">搜索查询</div><div class="debug-step-value">${escapeHTML(trace.searchQuery || '无')}</div></div>`;
 
     if (trace.pdfResults && trace.pdfResults.length > 0) {
       html += '<div class="debug-step"><div class="debug-step-label">知识库检索</div>';
       for (const r of trace.pdfResults) {
         const pct = Math.round((r.score || 0) * 100);
-        html += `<div class="debug-result-item"><div class="debug-score-bar"><div class="debug-score-fill" style="width:${pct}%"></div></div><div class="debug-result-meta"><span>${r.filename || ''}</span>${r.position ? `<span class="kb-chunk-tag">${r.position}</span>` : ''}${r.domain ? `<span class="kb-chunk-tag group">${r.domain}</span>` : ''}<span style="color:var(--accent)">${pct}%</span>${r.page ? `<span>P${r.page}</span>` : ''}</div><div class="debug-result-content">${r.content || ''}</div></div>`;
+        html += `<div class="debug-result-item"><div class="debug-score-bar"><div class="debug-score-fill" style="width:${pct}%"></div></div><div class="debug-result-meta"><span>${escapeHTML(r.filename || '')}</span>${r.position ? `<span class="kb-chunk-tag">${escapeHTML(r.position)}</span>` : ''}${r.domain ? `<span class="kb-chunk-tag group">${escapeHTML(r.domain)}</span>` : ''}<span style="color:var(--accent)">${pct}%</span>${r.page ? `<span>P${escapeHTML(r.page)}</span>` : ''}</div><div class="debug-result-content">${escapeHTML(r.content || '')}</div></div>`;
       }
       html += '</div>';
     }
@@ -453,7 +463,7 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
     if (trace.webResults && trace.webResults.length > 0) {
       html += '<div class="debug-step"><div class="debug-step-label">Web 检索</div>';
       for (const r of trace.webResults) {
-        html += `<div class="debug-result-item"><div class="debug-result-meta"><span>${r.link || ''}</span></div><div class="debug-result-content">${r.content || ''}</div></div>`;
+        html += `<div class="debug-result-item"><div class="debug-result-meta"><span>${escapeHTML(r.link || '')}</span></div><div class="debug-result-content">${escapeHTML(r.content || '')}</div></div>`;
       }
       html += '</div>';
     }
@@ -462,21 +472,21 @@ export function createAIChat({ elements, electronAPI, getSelectedText, getCurren
       html += '<div class="debug-step"><div class="debug-step-label">最终排序</div>';
       for (const r of trace.rankedResults) {
         const badge = r.sourceType === 'pdf' ? '<span class="citation-badge pdf">PDF</span>' : '<span class="citation-badge web">WEB</span>';
-        html += `<div class="debug-result-item"><div class="debug-result-meta">${badge} <span>${r.filename || ''}</span> <span style="color:var(--accent)">${Math.round((r.score || 0) * 100)}%</span></div><div class="debug-result-content">${r.contextSnippet || ''}</div></div>`;
+        html += `<div class="debug-result-item"><div class="debug-result-meta">${badge} <span>${escapeHTML(r.filename || '')}</span> <span style="color:var(--accent)">${Math.round((r.score || 0) * 100)}%</span></div><div class="debug-result-content">${escapeHTML(r.contextSnippet || '')}</div></div>`;
       }
       html += '</div>';
     }
 
     if (trace.promptContext) {
-      html += `<div class="debug-step"><div class="debug-step-label">Prompt 组装</div><div class="debug-step-value">上下文长度: ${trace.promptContext.contextLength} 字符 · 引用数: ${trace.promptContext.citationCount}</div></div>`;
+      html += `<div class="debug-step"><div class="debug-step-label">Prompt 组装</div><div class="debug-step-value">上下文长度: ${escapeHTML(trace.promptContext.contextLength)} 字符 · 引用数: ${escapeHTML(trace.promptContext.citationCount)}</div></div>`;
     }
 
     if (trace.timings) {
       html += '<div class="debug-step"><div class="debug-step-label">耗时</div><div class="debug-timing">';
-      if (trace.timings.questionExtraction !== undefined) html += `<div class="debug-timing-item"><span class="debug-timing-label">问题提取</span><span class="debug-timing-value">${trace.timings.questionExtraction}ms</span></div>`;
-      if (trace.timings.pdfSearch !== undefined) html += `<div class="debug-timing-item"><span class="debug-timing-label">知识检索</span><span class="debug-timing-value">${trace.timings.pdfSearch}ms</span></div>`;
-      if (trace.timings.webSearch !== undefined) html += `<div class="debug-timing-item"><span class="debug-timing-label">Web 搜索</span><span class="debug-timing-value">${trace.timings.webSearch}ms</span></div>`;
-      if (trace.timings.total !== undefined) html += `<div class="debug-timing-item"><span class="debug-timing-label">总计</span><span class="debug-timing-value">${trace.timings.total}ms</span></div>`;
+      if (trace.timings.questionExtraction !== undefined) html += `<div class="debug-timing-item"><span class="debug-timing-label">问题提取</span><span class="debug-timing-value">${escapeHTML(trace.timings.questionExtraction)}ms</span></div>`;
+      if (trace.timings.pdfSearch !== undefined) html += `<div class="debug-timing-item"><span class="debug-timing-label">知识检索</span><span class="debug-timing-value">${escapeHTML(trace.timings.pdfSearch)}ms</span></div>`;
+      if (trace.timings.webSearch !== undefined) html += `<div class="debug-timing-item"><span class="debug-timing-label">Web 搜索</span><span class="debug-timing-value">${escapeHTML(trace.timings.webSearch)}ms</span></div>`;
+      if (trace.timings.total !== undefined) html += `<div class="debug-timing-item"><span class="debug-timing-label">总计</span><span class="debug-timing-value">${escapeHTML(trace.timings.total)}ms</span></div>`;
       html += '</div></div>';
     }
 
